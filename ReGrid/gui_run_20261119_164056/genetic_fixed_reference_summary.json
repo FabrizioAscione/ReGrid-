@@ -1,0 +1,19 @@
+{
+  "reference_mode": "fixed_base",
+  "label": "fixed_base_new",
+  "mass": 94.99678504873876,
+  "mass_tonnes": 9.686976189497816,
+  "ec": 24.21744047374454,
+  "cost": 12108.72023687227,
+  "summary": {
+    "analysis_ok": true,
+    "lambda_ref": 1.4135361647255478,
+    "merchant_rankine_lambda": 1.4135361647255478,
+    "merchant_rankine_mode_index": 1,
+    "merchant_rankine": 1.178209094109434,
+    "dcr_max": 0.14130014057790644,
+    "dcr_mean": 0.058215994247391815,
+    "disp_ratio": 0.07002487504209702,
+    "max_abs_uz": 0.010503731256314553
+  }
+}

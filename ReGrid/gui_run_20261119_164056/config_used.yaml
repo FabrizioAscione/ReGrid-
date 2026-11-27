@@ -1,0 +1,399 @@
+config_version: 1
+geometry:
+  geom: 1
+  B: 30.0
+  L: 30.0
+  f: 3.75
+  nx: 11
+  ny: 11
+  grid: 1
+files:
+  output_dir: outputs/gui_run_20261119_164056
+  section_catalogue: sections_1.csv
+units:
+  section_catalogue_input: cm
+  model_output: m
+section_and_material:
+  starter_section: Ø 101,6 s 10
+  materials:
+    m_1:
+    - elastic
+    - 355000
+    - 210000000
+    - 80000000
+    m_2:
+    - steel01
+    - 355000
+    - 210000000
+    - 80000000
+    - 0.0
+    m_3:
+    - steel02
+    - 355000
+    - 210000000
+    - 80000000
+    - 0.0
+    m_4:
+    - PPmat
+    - 355000
+    - 210000000
+    - 80000000
+    - 0.00169
+    m_5:
+    - Hardening
+    - 210000000
+    - 355000
+    - 0
+    - 1000
+corrosion:
+  enabled: false
+  period_end_years:
+  - 20
+  - 36
+  - 50
+  categories:
+  - C3
+  - C3
+  - C3
+  apply_to_section_database: false
+  application_mode: all
+  drop_invalid_sections: true
+  apply_to_reuse_database: false
+model:
+  ndm: 3
+  ndf: 6
+boundary_conditions:
+  c1:
+  - 1
+  - 1
+  - 1
+  - 0
+  - 0
+  - 0
+  c2:
+  - 1
+  - 1
+  - 1
+  - 0
+  - 0
+  - 0
+  c3:
+  - 1
+  - 1
+  - 1
+  - 0
+  - 0
+  - 0
+  c4:
+  - 1
+  - 1
+  - 1
+  - 0
+  - 0
+  - 0
+  c5:
+  - 1
+  - 1
+  - 1
+  - 0
+  - 0
+  - 0
+loads:
+  q1:
+    values:
+    - 0.0
+    - 0.0
+    - 1.8
+    distribution: symmetrical
+  q2:
+    symmetrical_values:
+    - 0.0
+    - 0.0
+    - 0.6
+    symmetrical_distribution: symmetrical
+    asymmetrical_values:
+    - 0.0
+    - 0.0
+    - 1.2
+    asymmetrical_distribution: asymmetrical
+    asymmetrical_region:
+    - 1
+    - 4
+  active_elastic_load_case: q1
+linear_elastic:
+  section_type: 1forall
+  section_selector_show_labels: false
+reuse:
+  matching_enabled: false
+  stock_csv: .regrid_gui/inputs/Database_reuse_2.csv
+  length_units_in: m
+  max_cut_length: 10.0
+  min_remainder_length: 3.0
+  group_sizes:
+  - 1
+  - 2
+  - 4
+  gamma_steel: 78.5
+impact_and_cost:
+  ecf_new: 2.5
+  ecf_reused: 0.27
+  ecf_work: 0.0
+  ecf_scrap: 0.27
+  cost_new: 1250
+  cost_reused: 550
+  cost_work: 0.0
+  cost_scrap: 250
+genetic:
+  enabled: true
+  matching_reuse_inside_loop: true
+  mech_solver: ec3
+  opt_mech: 2
+  move_range_x:
+  - -0.5
+  - 0.5
+  move_range_y:
+  - -0.5
+  - 0.5
+  diagonal_topology:
+    enabled: true
+    threshold: 0.5
+    pattern: alternating
+  objective_mode: multi
+  obj_1: mass
+  obj_2: ec
+  obj_3: n_cuts
+  reference_mode: fixed_base
+  select_pareto_for_nonlinear: false
+  engine: pymoo
+  population: 1500
+  generations: 10
+  seed: 42
+  verbose: 1
+  progress_heartbeat_s: 30.0
+  candidate_stall_timeout_s: 900.0
+  suppress_evaluation_output: true
+  terminal_progress_every: 50
+  n_offsprings: null
+  sampling: lhs
+  eliminate_duplicates: true
+  crossover:
+    probability: 0.9
+    eta: 10.0
+  mutation:
+    probability: 0.5
+    eta: 10.0
+    scale: 0.1
+  n_workers: 20
+  buckling_mode: 1
+  dcr_limit: 0.8
+  displacement_limit: 0.15
+  buckling_lambda_min: 1.0
+  merchant_rankine:
+    enabled: true
+    minimum: 1.0
+    mode: 1
+  reuse_member_mask:
+    enabled: true
+    threshold: 0.5
+    mode: symmetric
+  controlled_variables:
+    ga_dcr_limit:
+      enabled: false
+      range:
+      - 0.1
+      - 1.0
+    ga_displacement_limit:
+      enabled: false
+      range:
+      - 0.05
+      - 0.3
+    ga_buckling_limit:
+      enabled: false
+      range:
+      - 1.0
+      - 5.0
+    ga_merchant_rankine_limit:
+      enabled: false
+      range:
+      - 1.0
+      - 3.0
+    reuse_max_cut_length:
+      enabled: false
+      range:
+      - 0.0
+      - 10.0
+    optimizer_dcr_limit:
+      enabled: false
+      range:
+      - 0.1
+      - 0.9
+    optimizer_displacement_limit:
+      enabled: false
+      range:
+      - 0.05
+      - 0.3
+    optimizer_buckling_limit:
+      enabled: false
+      range:
+      - 1.0
+      - 5.0
+    optimizer_merchant_rankine_limit:
+      enabled: false
+      range:
+      - 1.0
+      - 3.0
+  resume:
+    from_metrics: false
+    metrics_csv: null
+    headless_exit_after_ga: false
+ec3:
+  gamma_M0: 1.05
+  gamma_M1: 1.05
+  gamma_M2: 1.25
+  beta: 1.0
+  compression_sign: negative
+  alpha_LT: 0.76
+mechanical_optimization:
+  enabled: true
+  mode: 2
+  dcr_limit: 0.8
+  displacement:
+    check: true
+    limit: 0.15
+  buckling:
+    check: true
+    lambda_min: 1.0
+    mode: 1
+    retries: 100
+    group_limit: null
+  merchant_rankine:
+    check: true
+    minimum: 1.0
+    mode: 1
+  max_iterations: 100
+  verbose: 1
+  start_section_row: 5
+  legacy:
+    section_group_limit: 8
+    section_symmetry: null
+    demand_grouping: true
+    demand_group_relative_tolerance: 0.2
+genetic_mechanical_optimization:
+  start_section_row: 5
+  max_iterations: 100
+  dcr_limit: 0.8
+  displacement:
+    check: true
+    limit: 0.15
+  buckling:
+    check: true
+    lambda_min: 1.0
+    mode: 1
+    retries: 100
+    group_limit: null
+  merchant_rankine:
+    check: true
+    minimum: 1.0
+    mode: 1
+  legacy:
+    section_group_limit: 8
+    section_symmetry: null
+    demand_grouping: true
+    demand_group_relative_tolerance: 0.2
+nonlinear:
+  enabled: true
+  fiber_element: HingeRadauTwo
+  lobatto_n_integration_points: 5
+  hinge_length_ratio: auto
+  analysis_control: Force
+  force_control:
+    use_fallbacks: true
+    use_adaptive_step: false
+    fallback_strategies:
+    - algorithm:
+      - NewtonLineSearch
+      test:
+      - NormUnbalance
+      - 1.0e-05
+      - 150
+    - algorithm:
+      - KrylovNewton
+      - -maxDim
+      - 3
+      test:
+      - NormUnbalance
+      - 1.0e-05
+      - 200
+    - algorithm:
+      - NewtonLineSearch
+      - -type
+      - Bisection
+      - -maxIter
+      - 50
+      test:
+      - NormUnbalance
+      - 1.0e-05
+      - 200
+    - algorithm:
+      - SecantNewton
+      - -maxDim
+      - 3
+      test:
+      - NormUnbalance
+      - 1.0e-05
+      - 200
+    - algorithm:
+      - Newton
+      - -initialThenCurrent
+      test:
+      - NormUnbalance
+      - 1.0e-05
+      - 200
+    solver_options:
+      force_min_increment: 1.0e-06
+      force_cutback_factor: 0.5
+      force_easy_iterations: 8
+      force_slow_iterations: 16
+      fallback_growth_steps: 10
+      fallback_growth_factor: 1.25
+      force_max_attempts: 90
+    fixed_step_max_steps: 1000
+    adaptive_max_steps: 10000
+  uz_limit: 1.0
+  local_instability_postprocessing: true
+fibers:
+  plot_sections: false
+  show_section_plots: false
+  n_circ: 8
+  n_rad: 1
+  L:
+  - 1
+  - 8
+  - 8
+  - 1
+  - 0.0
+  2L:
+  - 1
+  - 8
+  - 8
+  - 1
+  - 0.0
+  4L:
+  - 1
+  - 8
+  - 8
+  - 1
+  - -90.0
+plotting:
+  geometry: false
+  mesh: false
+  opensees_model: false
+  deformed_shape: false
+  buckling_shape: false
+  buckling_curve_points: 10
+  section_plan: false
+  nonlinear_live_plot: false
+  save_load_map: true
+  show_load_map: false
+  write_opensees_code: true
+  force_diagram: false
