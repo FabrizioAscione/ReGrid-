@@ -99,12 +99,12 @@ The code is organised as a configurable research environment: available analyses
 
 ## Repository structure
 
-The current release intentionally retains the original research-code organisation so that internal imports and file paths remain unchanged.
+The application, tests, input catalogues and example are in the [ReGrid directory](ReGrid/). Run the commands below from that directory.
 
 | Component | Main files |
 | --- | --- |
-| Main workflow and runtime configuration | `main.py`, `main_helpers.py` |
-| Geometry and mesh generation | `geometry.py`, `mesh.py` |
+| Main workflow and runtime configuration | `main.py`, `unitled.py`, `regrid_config.py` |
+| Geometry and mesh generation | `geometry.py`, `mesh.py`, `triangulated_grid.py` |
 | Materials and steel-section data | `materials.py`, `import_section.py`, `sections_1.csv` |
 | OpenSees model and analyses | `OS_*.py` |
 | Structural checks and simplified performance | `Structural_check.py`, `Merchant_Rankine.py` |
@@ -114,7 +114,7 @@ The current release intentionally retains the original research-code organisatio
 | Reclaimed-element databases | `Database_reuse_1.csv`, `Database_reuse_2.csv` |
 | Batch and post-processing utilities | `run_ga_batch.py`, `run_ga_headless.py`, Pareto and export scripts |
 
-Additional notes on the mechanical optimisation workflow are provided in [`OPT_MECH_2_EXPLANATION.txt`](OPT_MECH_2_EXPLANATION.txt).
+Additional notes on the mechanical optimisation workflow are provided in [`OPT_MECH_2_EXPLANATION.txt`](ReGrid/OPT_MECH_2_EXPLANATION.txt).
 
 ## Special Features
 
@@ -160,7 +160,7 @@ From the Pareto-selection interface, the user can also:
 This feature allows the optimisation process to remain interactive, enabling the user to move from the exploration of alternative design solutions to detailed nonlinear verification without restarting the complete ReGrid workflow.
 ## Requirements
 
-The current environment was developed and tested with **Python 3.10** on Windows. The exact package versions used in the development environment are listed in [`requirements.txt`](requirements.txt).
+The current environment was developed and tested with **Python 3.10** on Windows. The dependency versions and ranges are listed in [`requirements.txt`](ReGrid/requirements.txt).
 
 Main dependencies include:
 
@@ -178,7 +178,8 @@ Main dependencies include:
 Clone or download the repository, then create a dedicated Python environment. For example, on Windows:
 
 ```bash
-python -m venv .venv
+cd ReGrid
+py -3.10 -m venv .venv
 .venv\Scripts\activate
 python -m pip install --upgrade pip
 pip install -r requirements.txt
@@ -194,11 +195,19 @@ The current main research script is:
 python main.py
 ```
 
-The main model and analysis options are defined in the **USER INPUT** section near the beginning of `main.py`. These include geometry, mesh, section catalogue, corrosion settings, loading, reclaimed-stock matching, and optimisation parameters.
+The main model and analysis options are defined in [config.yaml](ReGrid/config.yaml). Use `python main.py --config PATH` to run a different YAML file. These include geometry, mesh, section catalogue, corrosion settings, loading, reclaimed-stock matching, and optimisation parameters.
 
 By default, generated results are written to an `outputs/` directory. Generated outputs are excluded from Git version control.
 
 For automated studies, the repository also contains batch and headless execution utilities such as `run_ga_batch.py` and `run_ga_headless.py`.
+
+Use [run_gui.bat](ReGrid/run_gui.bat) on Windows or run
+`python -m streamlit run app.py` from the application directory. See the [GUI guide](ReGrid/README_GUI.md)
+for both diagonal optimisation modes and the torsional and flexural-torsional axial checks.
+
+Run the automated tests with `python -m unittest discover -v` from the same directory.
+[Published example results](ReGrid/gui_run_20261119_164056/) illustrate a previous GUI run.
+Scripts that process specific archived Pareto or SAP2000 case studies require their corresponding external datasets.
 
 ## Input data
 
