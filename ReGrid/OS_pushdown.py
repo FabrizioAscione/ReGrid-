@@ -1027,11 +1027,15 @@ def run_gmna_force_control(
             )
 
             for e, v in ele_abs_max_map.items():
-                if float(v) >= float(eps_lim_val) and (int(e) not in plastic_onset_set) and (int(e) not in plastic_full_set):
+                limit = (ele_data.get("yield_strain_by_element", {}).get(int(e), eps_lim_val)
+                         if eps_lim is None else eps_lim_val)
+                if float(v) >= float(limit) and (int(e) not in plastic_onset_set) and (int(e) not in plastic_full_set):
                     new_onset.append(int(e))
 
             for e, v in ele_min_abs_map.items():
-                if float(v) >= float(eps_lim_val) and (int(e) not in plastic_full_set):
+                limit = (ele_data.get("yield_strain_by_element", {}).get(int(e), eps_lim_val)
+                         if eps_lim is None else eps_lim_val)
+                if float(v) >= float(limit) and (int(e) not in plastic_full_set):
                     new_full.append(int(e))
 
             if new_onset:
@@ -1432,11 +1436,15 @@ def run_gmna_disp_control(
             )
 
             for e, v in ele_abs_max_map.items():
-                if float(v) >= float(eps_lim_val) and (int(e) not in plastic_onset_set) and (int(e) not in plastic_full_set):
+                limit = (ele_data.get("yield_strain_by_element", {}).get(int(e), eps_lim_val)
+                         if eps_lim is None else eps_lim_val)
+                if float(v) >= float(limit) and (int(e) not in plastic_onset_set) and (int(e) not in plastic_full_set):
                     new_onset.append(int(e))
 
             for e, v in ele_min_abs_map.items():
-                if float(v) >= float(eps_lim_val) and (int(e) not in plastic_full_set):
+                limit = (ele_data.get("yield_strain_by_element", {}).get(int(e), eps_lim_val)
+                         if eps_lim is None else eps_lim_val)
+                if float(v) >= float(limit) and (int(e) not in plastic_full_set):
                     new_full.append(int(e))
 
             for e in new_onset:
@@ -1812,11 +1820,15 @@ def run_gmna_arclength_control(
             )
 
             for e, v in ele_abs_max_map.items():
-                if float(v) >= float(eps_lim_val) and (int(e) not in plastic_onset_set) and (int(e) not in plastic_full_set):
+                limit = (ele_data.get("yield_strain_by_element", {}).get(int(e), eps_lim_val)
+                         if eps_lim is None else eps_lim_val)
+                if float(v) >= float(limit) and (int(e) not in plastic_onset_set) and (int(e) not in plastic_full_set):
                     new_onset.append(int(e))
 
             for e, v in ele_min_abs_map.items():
-                if float(v) >= float(eps_lim_val) and (int(e) not in plastic_full_set):
+                limit = (ele_data.get("yield_strain_by_element", {}).get(int(e), eps_lim_val)
+                         if eps_lim is None else eps_lim_val)
+                if float(v) >= float(limit) and (int(e) not in plastic_full_set):
                     new_full.append(int(e))
 
             for e in new_onset:

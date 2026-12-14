@@ -37,8 +37,18 @@ def _write_json(path: Path, data: dict) -> None:
 
 
 def _build_config(args: argparse.Namespace, project_dir: Path) -> Path:
-    base = _load_json(Path(args.base_config).resolve()) if args.base_config else {}
     output_dir = Path(args.output_dir).as_posix()
+    saved_settings = Path(args.output_dir) / "run_settings.json"
+    saved_yaml = Path(args.output_dir) / "config_used.yaml"
+    base = {}
+    if saved_settings.is_file():
+        base = _load_json(saved_settings)
+    elif saved_yaml.is_file():
+        from regrid_config import load_yaml_settings
+
+        base = load_yaml_settings(saved_yaml)
+    if args.base_config:
+        base.update(_load_json(Path(args.base_config).resolve()))
 
     overrides = dict(base)
     overrides.update(

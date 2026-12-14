@@ -5,6 +5,7 @@ import os
 import shutil
 import textwrap
 from dataclasses import replace
+from fixed_reference_loader import load_saved_fixed_reference, reference_source
 from typing import Optional, Sequence
 
 from pareto_selection_gui import (
@@ -29,6 +30,8 @@ from reuse_genetic_opt import (
     export_pareto_front_json,
     plot_pareto_front,
     run_reuse_genetic_optimization,
+    resolve_population_size,
+    validate_saved_decision_labels,
 )
 
 
@@ -38,7 +41,7 @@ def _slice_between(text: str, start_marker: str, end_marker: str) -> str:
     return textwrap.dedent(text[start:end])
 
 
-def _load_unitled_namespace(unitled_path: str) -> dict:
+def _load_unitled_namespace(unitled_path: str, output_dir: Optional[str] = None) -> dict:
     # Accept UTF-8 files saved with BOM by stripping it during decoding.
     with open(unitled_path, "r", encoding="utf-8-sig") as fobj:
         source = fobj.read()
@@ -68,6 +71,13 @@ def _load_unitled_namespace(unitled_path: str) -> dict:
     )
 
     namespace = {"__name__": "_saved_pareto_runtime"}
+    if output_dir:
+        run_settings = os.path.join(output_dir, "run_settings.json")
+        yaml_settings = os.path.join(output_dir, "config_used.yaml")
+        if os.path.isfile(run_settings):
+            namespace["_runtime_argv"] = ["--batch-config", run_settings, "--output-dir", output_dir]
+        elif os.path.isfile(yaml_settings):
+            namespace["_runtime_argv"] = ["--config", yaml_settings, "--output-dir", output_dir]
     exec(compile(prefix_code, unitled_path, "exec"), namespace)
     exec(compile(geometry_code, unitled_path, "exec"), namespace)
     exec(compile(mesh_code, unitled_path, "exec"), namespace)
@@ -157,11 +167,6 @@ def _build_genetic_context(namespace: dict, objective_names: Sequence[str], *, o
         ),
         base_M=namespace["M"],
         reuse_base_mesh_topology=True,
-        diagonal_topology_enabled=bool(namespace.get("genetic_diagonal_topology_enabled", False)),
-        diagonal_topology_threshold=float(namespace.get("genetic_diagonal_topology_threshold", 0.5)),
-        diagonal_topology_pattern=str(namespace.get("genetic_diagonal_topology_pattern", "alternating")),
-        diagonal_topology_groups=tuple((namespace.get("genetic_diagonal_spec") or {}).get("groups", [])),
-        diagonal_topology_candidate_members=tuple((namespace.get("genetic_diagonal_spec") or {}).get("candidate_members", [])),
         candidate_sections=namespace["candidate_sections"],
         mech_solver=namespace["genetic_mech_solver"],
         mecc_opt=namespace["genetic_opt_mech"],
@@ -186,6 +191,7 @@ def _build_genetic_context(namespace: dict, objective_names: Sequence[str], *, o
         beta=namespace["beta"],
         alpha_LT=namespace["alpha_LT"],
         compression_sign=namespace["compression_sign"],
+        torsional_buckling=bool(namespace.get("torsional_buckling", False)),
         subdivide=1,
         first_new_node_tag=2000,
         update_G=False,
@@ -209,6 +215,11 @@ def _build_genetic_context(namespace: dict, objective_names: Sequence[str], *, o
         reuse_member_mask_threshold=float(namespace["genetic_reuse_member_mask_threshold"]),
         reuse_member_mask_mode=str(namespace["genetic_reuse_member_mask_mode"]),
         reuse_member_mask_groups=tuple((namespace.get("genetic_reuse_mask_spec") or {}).get("groups", [])),
+        diagonal_mask_enabled=bool(namespace.get("genetic_diagonal_mask_enabled", False)),
+        diagonal_mask_mode=str(namespace.get("genetic_diagonal_mask_mode", "symmetric")),
+        diagonal_mask_groups=tuple((namespace.get("genetic_diagonal_mask_spec") or {}).get("groups", [])),
+        diagonal_topology_spec=namespace.get("genetic_diagonal_topology_spec"),
+        diagonal_topology_threshold=float(namespace.get("genetic_diagonal_topology_threshold", 0.5)),
         output_dir=output_dir or namespace["genetic_output_dir"],
         save_candidate_artifacts=True,
         reference_mode=comparison_reference_mode,
@@ -229,6 +240,7 @@ def _build_genetic_context(namespace: dict, objective_names: Sequence[str], *, o
     )
 
     if comparison_reference_mode == "fixed_base":
+        print("# SAVED PARETO | runtime_stage=preparing_fixed_base", flush=True)
         fixed_reference_ctx = replace(
             ctx,
             mecc_opt=namespace["mecc_opt"],
@@ -246,7 +258,10 @@ def _build_genetic_context(namespace: dict, objective_names: Sequence[str], *, o
             opt_buckling_retries=namespace["opt_buckling_retries"],
             opt_buckling_group_limit=namespace["opt_buckling_group_limit"],
         )
-        ctx.fixed_reference = compute_fixed_reference_design(fixed_reference_ctx)
+        source = reference_source(namespace, ctx.output_dir)
+        ctx.fixed_reference = (load_saved_fixed_reference(source, fixed_reference_ctx) if source
+                               else compute_fixed_reference_design(fixed_reference_ctx))
+        print("# SAVED PARETO | runtime_stage=fixed_base_ready", flush=True)
 
     return ctx
 
@@ -269,15 +284,17 @@ def _compute_fixed_reference(namespace: dict, ctx: ReuseGeneticEvaluationContext
         opt_buckling_retries=namespace["opt_buckling_retries"],
         opt_buckling_group_limit=namespace["opt_buckling_group_limit"],
     )
-    return compute_fixed_reference_design(fixed_reference_ctx)
+    source = reference_source(namespace, ctx.output_dir)
+    return (load_saved_fixed_reference(source, fixed_reference_ctx) if source
+            else compute_fixed_reference_design(fixed_reference_ctx))
 
 
 class SavedParetoRuntime:
-    def __init__(self, *, output_dir: str, objective_names: Sequence[str], unitled_path: str = "main.py"):
+    def __init__(self, *, output_dir: str, objective_names: Sequence[str], unitled_path: str = "unitled.py"):
         self.output_dir = os.path.abspath(output_dir)
         self.unitled_path = os.path.abspath(unitled_path)
         self.objective_names = tuple(str(name) for name in objective_names)
-        self.namespace = _load_unitled_namespace(self.unitled_path)
+        self.namespace = _load_unitled_namespace(self.unitled_path, self.output_dir)
         self.ctx = _build_genetic_context(
             self.namespace,
             self.objective_names,
@@ -313,7 +330,7 @@ class SavedParetoRuntime:
 
     def _base_settings(self) -> ReuseGeneticAlgorithmSettings:
         return ReuseGeneticAlgorithmSettings(
-            population_size=self.namespace["genetic_population"],
+            population_size=resolve_population_size(self.ctx, self.namespace["genetic_population"]),
             n_generations=self.namespace["genetic_generations"],
             crossover_prob=self.namespace["genetic_crossover_prob"],
             mutation_prob=self.namespace["genetic_mutation_prob"],
@@ -334,6 +351,9 @@ class SavedParetoRuntime:
 
     def continue_generations(self, extra_generations: int) -> str:
         extra_generations = max(1, int(extra_generations))
+        print(f"# SAVED PARETO | continue_stage=loading_checkpoint | extra_generations={extra_generations}", flush=True)
+        if os.path.isfile(self.all_metrics_csv_path):
+            validate_saved_decision_labels(self.all_metrics_csv_path, self.ctx)
         pareto_front, all_evaluations, objective_names = load_saved_pareto_front(output_dir=self.output_dir)
         if tuple(str(name) for name in objective_names) != self.objective_names:
             self.objective_names = tuple(str(name) for name in objective_names)
@@ -347,15 +367,11 @@ class SavedParetoRuntime:
             except Exception:
                 previous_result.history = []
         resume_settings = build_resume_settings(previous_result, self._base_settings(), extra_generations)
+        print(f"# SAVED PARETO | continue_stage=running_ga | saved_candidates={len(all_evaluations)} | extra_generations={extra_generations}", flush=True)
         result = run_reuse_genetic_optimization(self.ctx, resume_settings)
 
-        combined_history = list(result.history or [])
-        if previous_result.history:
-            combined_history = list(previous_result.history)
-            appended = list(result.history[len(previous_result.history):] or [])
-            combined_history.extend(appended)
         with open(self.history_json_path, "w", encoding="utf-8") as fobj:
-            json.dump(combined_history, fobj, indent=2)
+            json.dump(result.history or [], fobj, indent=2)
 
         displayed_pareto_front = list(result.pareto_front_global or result.pareto_front)
         export_pareto_front_json(self.pareto_json_path, displayed_pareto_front, result.objective_names)

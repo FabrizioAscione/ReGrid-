@@ -7,12 +7,18 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from OS_LB_fast import get_tangent_stiffness, linear_buckling_sparse
+from OS_EC3_structuralcheck import angle_buckling_for_member
 from OS_opt_sections_ec3 import _build_elastic_state, optimize_sections_ec3
 from OS_self_weigth import apply_selfweight
 from Merchant_Rankine import merchant_rankine_factor
 from genetic_fast_mech_solver import solve_genetic_fast_mech
-from genetic_grid_helpers import apply_diagonal_topology_mask, apply_quarter_mirror_moves
+from genetic_grid_helpers import (
+    apply_diagonal_mask,
+    apply_diagonal_topology_mask,
+    apply_quarter_mirror_moves,
+)
 from mesh import define_mesh
+from triangulated_grid import rebuild_triangulated_mesh
 from reuse_matching import match_reused_members
 
 
@@ -432,6 +438,7 @@ def _evaluate_structural_summary(
         gamma_M2=ctx.gamma_M2,
         beta=ctx.beta,
         alpha_LT=ctx.alpha_LT,
+        torsional_buckling=ctx.torsional_buckling,
         compression_sign=ctx.compression_sign,
         dlim=dlim,
         compute_buckling=(mode_index == 1),
@@ -472,7 +479,13 @@ def _evaluate_structural_summary(
         mr_lambda = final_state.get("lb_lambda_1", None)
 
     dcr_max = float(final_state.get("ec3_dcr_max", float("inf")))
-    dcr_mean = _mean_finite_dcr(final_state.get("ec3_results", None))
+    ec3_results = final_state.get("ec3_results") or {}
+    dcr_mean = _mean_finite_dcr(ec3_results)
+    torsional_dcr_max = max(
+        (record["checks"]["DCR_c_b_T"] for record in ec3_results.values()
+         if "DCR_c_b_T" in record.get("checks", {})),
+        default=None,
+    )
     disp_ratio = float(final_state.get("disp_ratio", float("inf")))
     max_abs_uz = _max_abs_uz(final_state.get("res", None))
 
@@ -491,6 +504,7 @@ def _evaluate_structural_summary(
         "merchant_rankine_mode_index": int(mr_mode_index),
         "merchant_rankine": merchant_rankine_value,
         "dcr_max": dcr_max,
+        "torsional_dcr_max": torsional_dcr_max,
         "dcr_mean": dcr_mean,
         "disp_ratio": disp_ratio,
         "max_abs_uz": max_abs_uz,
@@ -548,6 +562,7 @@ def _run_mechanical_optimization(
             gamma_M2=ctx.gamma_M2,
             beta=ctx.beta,
             alpha_LT=ctx.alpha_LT,
+            torsional_buckling=ctx.torsional_buckling,
             compression_sign=ctx.compression_sign,
             max_iter=ctx.opt_max_iter,
             subdivide=ctx.subdivide,
@@ -597,6 +612,7 @@ def _run_mechanical_optimization(
         gamma_M2=ctx.gamma_M2,
         beta=ctx.beta,
         alpha_LT=ctx.alpha_LT,
+        torsional_buckling=ctx.torsional_buckling,
         compression_sign=ctx.compression_sign,
         max_iter=ctx.opt_max_iter,
         subdivide=ctx.subdivide,
@@ -716,11 +732,6 @@ class ReuseGeneticEvaluationContext:
     base_M: Optional[Mapping[str, Any]] = None
     mesh_builder: Callable[..., Any] = define_mesh
     reuse_base_mesh_topology: bool = False
-    diagonal_topology_enabled: bool = False
-    diagonal_topology_threshold: float = 0.5
-    diagonal_topology_pattern: str = "alternating"
-    diagonal_topology_groups: Sequence[Mapping[str, Any]] = field(default_factory=tuple)
-    diagonal_topology_candidate_members: Sequence[MemberKey] = field(default_factory=tuple)
     candidate_sections: Optional[Sequence[Mapping[str, Any]]] = None
     mech_solver: str = "ec3"
     mecc_opt: int = 1
@@ -749,6 +760,7 @@ class ReuseGeneticEvaluationContext:
     beta: float = 1.0
     alpha_LT: Optional[float] = None
     compression_sign: str = "negative"
+    torsional_buckling: bool = False
     subdivide: int = 2
     first_new_node_tag: int = 2000
     update_G: bool = False
@@ -772,6 +784,11 @@ class ReuseGeneticEvaluationContext:
     reuse_member_mask_threshold: float = 0.5
     reuse_member_mask_mode: str = "member"
     reuse_member_mask_groups: Sequence[Mapping[str, Any]] = field(default_factory=tuple)
+    diagonal_mask_enabled: bool = False
+    diagonal_mask_mode: str = "symmetric"
+    diagonal_mask_groups: Sequence[Mapping[str, Any]] = field(default_factory=tuple)
+    diagonal_topology_spec: Optional[Mapping[str, Any]] = None
+    diagonal_topology_threshold: float = 0.5
     output_dir: Optional[str] = None
     save_candidate_artifacts: bool = False
     reference_mode: str = "candidate_new"
@@ -885,14 +902,27 @@ def build_decision_bounds(ctx: ReuseGeneticEvaluationContext) -> Tuple[List[floa
     for _, control, _ in _active_control_specs(ctx):
         xl.append(float(control.lower))
         xu.append(float(control.upper))
-    if bool(ctx.diagonal_topology_enabled):
-        for _ in ctx.diagonal_topology_groups:
-            xl.append(0.0)
-            xu.append(1.0)
+    if ctx.diagonal_topology_spec is not None:
+        if int(ctx.grid) != 1 or ctx.diagonal_mask_enabled:
+            raise ValueError("Quarter-mirrored topology requires grid=1 and no triangular diagonal mask.")
+        if not 0.0 < ctx.diagonal_topology_threshold <= 1.0:
+            raise ValueError("The diagonal topology threshold must be in (0, 1].")
+        n_topology = len(ctx.diagonal_topology_spec["groups"])
+        if not n_topology:
+            raise ValueError("No symmetry-linked diagonal groups were found in the quadrangular mesh.")
+        xl.extend([0.0] * n_topology)
+        xu.extend([1.0] * n_topology)
     if bool(ctx.reuse_member_mask_enabled):
         for _ in ctx.reuse_member_mask_groups:
             xl.append(0.0)
             xu.append(1.0)
+    if ctx.diagonal_mask_enabled:
+        if int(ctx.grid) != 2:
+            raise ValueError("Diagonal GA control requires grid=2.")
+        if not ctx.diagonal_mask_groups:
+            raise ValueError("Diagonal control enabled without diagonal candidate groups.")
+        xl.extend([0.0] * len(ctx.diagonal_mask_groups))
+        xu.extend([1.0] * len(ctx.diagonal_mask_groups))
     return xl, xu
 
 
@@ -903,62 +933,53 @@ def decision_variable_labels(ctx: ReuseGeneticEvaluationContext) -> List[str]:
         labels.extend([f"geom_dx_{idx + 1}", f"geom_dy_{idx + 1}"])
     for name, _, _ in _active_control_specs(ctx):
         labels.append(name)
-    if bool(ctx.diagonal_topology_enabled):
-        for idx, group in enumerate(ctx.diagonal_topology_groups, start=1):
-            label = str(group.get("label", "")).strip()
-            labels.append(label or f"diagonal_group_{idx}")
+    if ctx.diagonal_topology_spec is not None:
+        labels.extend(str(group["label"]) for group in ctx.diagonal_topology_spec["groups"])
     if bool(ctx.reuse_member_mask_enabled):
         for idx, group in enumerate(ctx.reuse_member_mask_groups, start=1):
             label = str(group.get("label", "")).strip()
             labels.append(label or f"reuse_mask_group_{idx}")
+    if ctx.diagonal_mask_enabled:
+        labels.extend(str(group["label"]) for group in ctx.diagonal_mask_groups)
     return labels
+
+
+def _decision_mask_slices(ctx, n_geometry, n_controls):
+    """Keep the original gene order for both diagonal modes."""
+    start = n_geometry + n_controls
+    topology = slice(start, start + len((ctx.diagonal_topology_spec or {}).get("groups", ())))
+    n_reuse = len(ctx.reuse_member_mask_groups) if ctx.reuse_member_mask_enabled else 0
+    reuse = slice(topology.stop, topology.stop + n_reuse)
+    n_triangular = len(ctx.diagonal_mask_groups) if ctx.diagonal_mask_enabled else 0
+    triangular = slice(reuse.stop, reuse.stop + n_triangular)
+    return topology, reuse, triangular
 
 
 def split_decision_vector(
     ctx: ReuseGeneticEvaluationContext,
     decision_vector: Sequence[float],
-) -> Tuple[Tuple[float, ...], Dict[str, float], Dict[MemberKey, int], Dict[MemberKey, int]]:
+) -> Tuple[Tuple[float, ...], Dict[str, float], Dict[MemberKey, int]]:
     values = tuple(float(v) for v in decision_vector)
     n_geom = int(ctx.move_spec.get("n_var", 0))
     if len(values) < n_geom:
         raise ValueError(f"Decision vector has {len(values)} values but geometry needs at least {n_geom}.")
     geom_vector = values[:n_geom]
-    tail = values[n_geom:]
     active_specs = _active_control_specs(ctx)
-    n_diag = len(ctx.diagonal_topology_groups) if bool(ctx.diagonal_topology_enabled) else 0
-    n_mask = len(ctx.reuse_member_mask_groups) if bool(ctx.reuse_member_mask_enabled) else 0
-    expected_tail = len(active_specs) + n_diag + n_mask
-    if len(tail) != expected_tail:
-        raise ValueError(
-            f"Decision vector has {len(values)} values but expected {n_geom + expected_tail} "
-            f"({n_geom} geometry + {len(active_specs)} controls + {n_diag} diagonal flags + {n_mask} reuse flags)."
-        )
-
+    topology, reuse, triangular = _decision_mask_slices(ctx, n_geom, len(active_specs))
+    if len(values) != triangular.stop:
+        raise ValueError(f"Decision vector has {len(values)} values but expected {triangular.stop}.")
     control_values: Dict[str, float] = {}
-    for raw_value, (name, _, _) in zip(tail[: len(active_specs)], active_specs):
+    for raw_value, (name, _, _) in zip(values[n_geom:topology.start], active_specs):
         control_values[name] = float(raw_value)
-
-    cursor = len(active_specs)
-    diagonal_values: Dict[MemberKey, int] = {}
-    if bool(ctx.diagonal_topology_enabled):
-        threshold = float(ctx.diagonal_topology_threshold)
-        diag_tail = tail[cursor : cursor + n_diag]
-        for raw_value, group in zip(diag_tail, ctx.diagonal_topology_groups):
-            flag = 1 if float(raw_value) >= threshold else 0
-            for mk in group.get("members", ()):
-                diagonal_values[_member_key(int(mk[0]), int(mk[1]))] = flag
-        cursor += n_diag
-
     reuse_mask_values: Dict[MemberKey, int] = {}
     if bool(ctx.reuse_member_mask_enabled):
         threshold = float(ctx.reuse_member_mask_threshold)
-        mask_tail = tail[cursor : cursor + n_mask]
-        for raw_value, group in zip(mask_tail, ctx.reuse_member_mask_groups):
+        for raw_value, group in zip(values[reuse], ctx.reuse_member_mask_groups):
             flag = 1 if float(raw_value) >= threshold else 0
             for mk in group.get("members", ()):
                 reuse_mask_values[_member_key(int(mk[0]), int(mk[1]))] = flag
+    return geom_vector, control_values, reuse_mask_values
 
-    return geom_vector, control_values, diagonal_values, reuse_mask_values
 
 def canonicalize_decision_vector(
     ctx: ReuseGeneticEvaluationContext,
@@ -966,34 +987,32 @@ def canonicalize_decision_vector(
 ) -> Tuple[float, ...]:
     values = [float(v) for v in decision_vector]
     n_geom = int(ctx.move_spec.get("n_var", 0))
-    active_specs = _active_control_specs(ctx)
-    n_diag = len(ctx.diagonal_topology_groups) if bool(ctx.diagonal_topology_enabled) else 0
-    n_mask = len(ctx.reuse_member_mask_groups) if bool(ctx.reuse_member_mask_enabled) else 0
-    expected = n_geom + len(active_specs) + n_diag + n_mask
-    if len(values) != expected:
-        raise ValueError(
-            f"Decision vector has {len(values)} values but expected {expected} "
-            f"({n_geom} geometry + {len(active_specs)} controls + {n_diag} diagonal flags + {n_mask} reuse flags)."
-        )
-
-    cursor = n_geom + len(active_specs)
-    if n_diag > 0:
-        threshold = float(ctx.diagonal_topology_threshold)
-        for idx in range(cursor, cursor + n_diag):
-            values[idx] = 1.0 if float(values[idx]) >= threshold else 0.0
-        cursor += n_diag
-    if n_mask > 0:
-        threshold = float(ctx.reuse_member_mask_threshold)
-        for idx in range(cursor, cursor + n_mask):
-            values[idx] = 1.0 if float(values[idx]) >= threshold else 0.0
+    topology, reuse, triangular = _decision_mask_slices(ctx, n_geom, len(_active_control_specs(ctx)))
+    if len(values) != triangular.stop:
+        raise ValueError(f"Decision vector has {len(values)} values but expected {triangular.stop}.")
+    for selection, threshold in (
+        (topology, ctx.diagonal_topology_threshold),
+        (reuse, ctx.reuse_member_mask_threshold),
+        (triangular, 0.5),
+    ):
+        for idx in range(selection.start, selection.stop):
+            values[idx] = float(values[idx] >= threshold)
     return tuple(values)
+
 
 def evaluate_candidate_design(
     ctx: ReuseGeneticEvaluationContext,
     decision_vector: Sequence[float],
 ) -> CandidateEvaluation:
     x_tuple = canonicalize_decision_vector(ctx, decision_vector)
-    geom_vector, ga_control_values, diagonal_values, reuse_mask_values = split_decision_vector(ctx, x_tuple)
+    geom_vector, ga_control_values, reuse_mask_values = split_decision_vector(ctx, x_tuple)
+    topology, _, triangular = _decision_mask_slices(ctx, len(geom_vector), len(ga_control_values))
+    topology_spec = ctx.diagonal_topology_spec or {}
+    topology_flags = {
+        tuple(member): int(flag)
+        for group, flag in zip(topology_spec.get("groups", ()), x_tuple[topology])
+        for member in group["members"]
+    }
     ga_dcr_limit = float(ga_control_values.get("ga_dcr_limit", ctx.constraints.dcr_limit))
     ga_disp_limit = float(ga_control_values.get("ga_disp_limit", ctx.constraints.disp_limit))
     ga_buckling_lambda_min = float(ga_control_values.get("ga_buckling_lambda_min", ctx.constraints.buckling_lambda_min))
@@ -1038,14 +1057,14 @@ def evaluate_candidate_design(
                 moved_M["meta"]["topology_reused_from_base"] = True
         else:
             moved_M = ctx.mesh_builder(moved_G, ctx.grid)
-        if bool(ctx.diagonal_topology_enabled):
-            diagonal_spec = {
-                "symmetry_mode": "quarter_mirror_xy",
-                "pattern": str(ctx.diagonal_topology_pattern),
-                "groups": tuple(ctx.diagonal_topology_groups),
-                "candidate_members": tuple(ctx.diagonal_topology_candidate_members),
-            }
-            moved_M = apply_diagonal_topology_mask(moved_M, diagonal_spec, diagonal_values)
+        if ctx.diagonal_topology_spec is not None:
+            moved_M = apply_diagonal_topology_mask(moved_M, topology_spec, topology_flags)
+        elif ctx.diagonal_mask_enabled:
+            moved_M = apply_diagonal_mask(
+                moved_M, ctx.diagonal_mask_groups, x_tuple[triangular], G=moved_G
+            )
+        elif "diagonal_candidates" in moved_M:
+            moved_M = rebuild_triangulated_mesh(moved_G, moved_M)
         t_geom = time.perf_counter() - t0
     except Exception as exc:
         return _failure_evaluation(
@@ -1087,8 +1106,24 @@ def evaluate_candidate_design(
     final_section_by_member = dict(section_by_member)
     eligible_reuse_members = None
     if bool(ctx.reuse_member_mask_enabled):
-        eligible_reuse_members = [mk for mk, flag in reuse_mask_values.items() if int(flag) == 1]
+        eligible_reuse_members = [
+            mk for mk, flag in reuse_mask_values.items()
+            if int(flag) == 1 and mk in section_by_member
+        ]
     if ctx.reuse_enabled and ctx.reuse_csv_path:
+        def passes_torsional_check(member, section):
+            check = (opt_result.get("ec3_results") or {}).get(member, {})
+            compression = float(check.get("N_compression", 0.0))
+            if compression <= 0.0:
+                return True
+            try:
+                buckling = angle_buckling_for_member(
+                    section, material=ctx.material, length=float(check["L_0"]), gamma_M1=ctx.gamma_M1,
+                )
+            except (TypeError, ValueError, ZeroDivisionError):
+                return False
+            return buckling is None or compression / buckling["Nb_T_RD"] <= ga_dcr_limit
+
         try:
             if eligible_reuse_members is not None and len(eligible_reuse_members) == 0:
                 reuse_result = {
@@ -1122,12 +1157,14 @@ def evaluate_candidate_design(
                     section_units_in=ctx.units_in,
                     units_out=ctx.units_out,
                     length_units_in=ctx.reuse_length_units_in,
+                    new_material_fyk=float(ctx.material["fyk"]),
                     max_cut_length=reuse_max_cut_length,
                     min_remainder_length=ctx.reuse_min_remainder_length,
                     group_sizes=ctx.reuse_group_sizes,
                     remaining_csv_path=None,
                     report_txt_path=None,
                     verbose=False,
+                    section_filter=passes_torsional_check if ctx.torsional_buckling else None,
                 )
                 t_match = time.perf_counter() - t0
             final_section_by_member = dict(reuse_result["section_by_member"])
@@ -1328,19 +1365,31 @@ def evaluate_candidate_design(
             "cost_scrap": float(ctx.cost_scrap),
             "lscrap": float(scrap_length),
             "n_cuts": int(n_cuts),
-            "diagonal_topology_enabled": bool(ctx.diagonal_topology_enabled),
-            "diagonal_topology_pattern": str(ctx.diagonal_topology_pattern),
-            "diagonal_topology_group_count": int(len(ctx.diagonal_topology_groups)),
-            "diagonal_candidate_count": int(len(ctx.diagonal_topology_candidate_members)),
-            "diagonal_active_count": int(sum(1 for flag in diagonal_values.values() if int(flag) == 1)),
-            "diagonal_topology_mask": {f"{int(mk[0])}-{int(mk[1])}": int(flag) for mk, flag in diagonal_values.items()},
             "reuse_member_mask_enabled": bool(ctx.reuse_member_mask_enabled),
+            "diagonal_mask_enabled": bool(ctx.diagonal_mask_enabled),
+            "diagonal_mask_mode": str(ctx.diagonal_mask_mode),
+            "diagonal_symmetry": str(ctx.diagonal_mask_mode) == "symmetric",
+            "diagonal_mask_group_count": len(ctx.diagonal_mask_groups),
+            "diagonal_topology_enabled": ctx.diagonal_topology_spec is not None,
+            "diagonal_topology_pattern": topology_spec.get("pattern"),
+            "diagonal_topology_group_count": len(topology_spec.get("groups", ())),
+            "diagonal_candidate_count": len(topology_flags),
+            "diagonal_topology_mask": {f"{a}-{b}": flag for (a, b), flag in topology_flags.items()},
+            "active_diagonal_count": int(moved_M.get("meta", {}).get("n_active_diagonals", 0)),
+            "diagonal_center_count": int(moved_M.get("meta", {}).get("n_diagonal_centers", 0)),
+            "diagonal_mask": (
+                {str(group["label"]): int(flag) for group, flag in zip(
+                    ctx.diagonal_mask_groups, x_tuple[triangular]
+                )} if ctx.diagonal_mask_enabled else {}
+            ),
             "reuse_member_mask_mode": str(ctx.reuse_member_mask_mode),
             "reuse_member_mask_group_count": int(len(ctx.reuse_member_mask_groups)),
             "reuse_selected_count": (len(eligible_reuse_members) if eligible_reuse_members is not None else len(section_by_member)),
             "reuse_member_mask": {f"{int(mk[0])}-{int(mk[1])}": int(flag) for mk, flag in reuse_mask_values.items()},
             "reuse_eligible_members": ([] if eligible_reuse_members is None else [list(mk) for mk in eligible_reuse_members]),
             "analysis_ok": bool(final_state.get("analysis_ok", False)),
+            "torsional_buckling": ctx.torsional_buckling,
+            "torsional_dcr_max": final_summary.get("torsional_dcr_max"),
             "dcr_max": dcr_max,
             "dcr_mean": dcr_mean,
             "max_abs_uz": max_abs_uz,

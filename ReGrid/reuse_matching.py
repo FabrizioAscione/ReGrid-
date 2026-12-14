@@ -4,7 +4,7 @@ import math
 import os
 import time
 from functools import lru_cache
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 
 MemberKey = Tuple[int, int]
@@ -62,6 +62,8 @@ def _norm(text: Any) -> str:
 
 
 def _canonical_header(header: str) -> str:
+    if str(header).strip() in _ALIASES:
+        return str(header).strip()
     norm = _norm(header)
     for key, aliases in _ALIASES.items():
         if norm in aliases:
@@ -229,6 +231,11 @@ def _build_single_l_props(h: float, b: float, tw: float, tf: float) -> SectionDi
         "J": it,
         "Wel_y": wy,
         "Wel_z": wz,
+        # Class-3 reuse convention: use elastic moduli in the combined check.
+        "Wpl_y": wy,
+        "Wpl_z": wz,
+        "Wply": wy,
+        "Wplz": wz,
         "Wy": wy,
         "Wz": wz,
         "h": h,
@@ -279,7 +286,7 @@ def _load_reuse_stock(
                     elif key in _AREA_KEYS:
                         parsed[key] = value * area_factor
                     elif key in _INERTIA_KEYS:
-                        parsed[key] = value * inertia_factor
+                        parsed[key] = value * (sec_factor ** 6 if key == "Iw" else inertia_factor)
                     elif key in _MODULUS_KEYS:
                         parsed[key] = value * modulus_factor
                     else:
@@ -318,6 +325,10 @@ def _load_reuse_stock(
             if parsed.get("Wplz") is None and parsed.get("Wpl_z") is not None:
                 parsed["Wplz"] = parsed.get("Wpl_z")
 
+            grade = parsed.get("grade") or 275.0
+            parsed["grade"] = float(grade)
+            parsed["fyk"] = float(grade) * 1000.0 * _scale_factor(units_out, "m") ** 2
+            parsed["is_reused"] = True
             parsed = _ensure_section_weight(parsed, units_out=units_out)
 
             stock_id = f"{base_name}__{row_idx:04d}"
@@ -421,6 +432,10 @@ def _build_double_l_props(h: float, b: float, tw: float, tf: float) -> SectionDi
         "J": it,
         "Wel_y": wy,
         "Wel_z": wz,
+        "Wpl_y": wy,
+        "Wpl_z": wz,
+        "Wply": wy,
+        "Wplz": wz,
         "Wy": wy,
         "Wz": wz,
         "h": 2.0 * h,
@@ -438,12 +453,12 @@ def _build_four_l_props(h: float, b: float, tw_single: float, tf_single: float) 
     B = 2.0 * b
 
     A = (B * tf) * 2.0 + ((H - 2.0 * tf) * tw)
-    av_z = tf * B * 2.0
-    av_y = tw * (H - 2.0 * tf)
-    iz = (B * (H ** 3)) / 12.0 - 2.0 * (((b - tw / 2.0) * ((H - 2.0 * tf) ** 3)) / 12.0)
-    iy = (((B ** 3) * tf) / 12.0) * 2.0 + (((tw ** 3) * (H - 2.0 * tf)) / 12.0)
-    wz = iz / max(H / 2.0, 1e-18)
-    wy = iy / max(B / 2.0, 1e-18)
+    av_y = tf * B * 2.0
+    av_z = tw * (H - 2.0 * tf)
+    iy = (B * (H ** 3)) / 12.0 - 2.0 * (((b - tw / 2.0) * ((H - 2.0 * tf) ** 3)) / 12.0)
+    iz = (((B ** 3) * tf) / 12.0) * 2.0 + (((tw ** 3) * (H - 2.0 * tf)) / 12.0)
+    wy = iy / max(H / 2.0, 1e-18)
+    wz = iz / max(B / 2.0, 1e-18)
     it = ((2.0 * B * (tf ** 3)) + ((H - tf) * (tw ** 3))) / 3.0
     iw = abs(-((((H - tf) ** 2) * (B ** 3) * tf) / 24.0))
 
@@ -462,6 +477,10 @@ def _build_four_l_props(h: float, b: float, tw_single: float, tf_single: float) 
         "J": it,
         "Wel_y": wy,
         "Wel_z": wz,
+        "Wpl_y": wy,
+        "Wpl_z": wz,
+        "Wply": wy,
+        "Wplz": wz,
         "Wy": wy,
         "Wz": wz,
         "h": H,
@@ -497,6 +516,10 @@ def _candidate_from_components(components: Sequence[StockItem], group_size: int)
     else:
         raise ValueError(f"Unsupported group_size={group_size}.")
     sec = _ensure_section_weight(sec, units_out=units_out)
+    sec["grade"] = min(float(comp["section"].get("grade", 275.0)) for comp in components)
+    sec["fyk"] = min(float(comp["section"].get("fyk", float(comp["section"].get("grade", 275.0))
+                          * 1000.0 * _scale_factor(units_out, "m") ** 2)) for comp in components)
+    sec["is_reused"] = True
     sec["name"] = f"{group_size}L_{base_name}"
     return {
         "group_size": group_size,
@@ -629,6 +652,7 @@ def _best_candidate_for_member(
     req_length: float,
     max_cut_length: Optional[float],
     group_sizes: Sequence[int],
+    section_filter: Optional[Callable[[Mapping[str, Any]], bool]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Dict[str, float]]:
     allowed_group_sizes = {int(v) for v in group_sizes}
     best_candidate: Optional[Dict[str, Any]] = None
@@ -645,7 +669,7 @@ def _best_candidate_for_member(
             if not _candidate_is_admissible(cand, req_sec, req_length, max_cut_length):
                 continue
             score = _candidate_score(cand, req_sec, req_length)
-            if score < best_score:
+            if score < best_score and (section_filter is None or section_filter(cand["section"])):
                 best_score = score
                 best_candidate = cand
         t_single = time.perf_counter() - t0
@@ -658,7 +682,7 @@ def _best_candidate_for_member(
                 if not _candidate_is_admissible(cand, req_sec, req_length, max_cut_length):
                     continue
                 score = _candidate_score(cand, req_sec, req_length)
-                if score < best_score:
+                if score < best_score and (section_filter is None or section_filter(cand["section"])):
                     best_score = score
                     best_candidate = cand
         t_group += time.perf_counter() - t0
@@ -673,6 +697,8 @@ def _best_candidate_for_member(
 
 def _candidate_is_admissible(candidate: Mapping[str, Any], req_sec: Mapping[str, Any], req_length: float, max_cut_length: Optional[float]) -> bool:
     cand_length = float(candidate["length"])
+    if not math.isfinite(cand_length) or not math.isfinite(req_length) or req_length <= 0:
+        return False
     if cand_length < float(req_length):
         return False
     if max_cut_length is not None and (cand_length - float(req_length)) > float(max_cut_length):
@@ -683,17 +709,49 @@ def _candidate_is_admissible(candidate: Mapping[str, Any], req_sec: Mapping[str,
     req_Iy = _safe_float(req_sec, "Iy")
     req_Iz = _safe_float(req_sec, "Iz")
 
-    if _safe_float(cand_sec, "A") < req_A:
+    fy_req = _safe_float(req_sec, "fyk", 355000.0)
+    fy_cand = _safe_float(cand_sec, "fyk", fy_req)
+    if not all(math.isfinite(fy) and fy > 0 for fy in (fy_req, fy_cand)):
+        return False
+
+    def meets(actual, required):
+        return (math.isfinite(actual) and math.isfinite(required)
+                and actual >= 0 and required >= 0
+                and actual >= required * (1.0 - 1e-10))
+
+    if not all(math.isfinite(v) and v > 0 for v in (req_A, req_Iy, req_Iz)):
+        return False
+    if not meets(_safe_float(cand_sec, "A"), req_A):
+        return False
+    if not meets(_safe_float(cand_sec, "A") * fy_cand, req_A * fy_req):
+        return False
+
+    # Elastic rigidities must not decrease; missing required data is rejected.
+    if not meets(_safe_float(cand_sec, "It", _safe_float(cand_sec, "J")),
+                 _safe_float(req_sec, "It", _safe_float(req_sec, "J"))):
+        return False
+    for key in ("Av_y", "Av_z", "Av"):
+        if not meets(_safe_float(cand_sec, key) * fy_cand, _safe_float(req_sec, key) * fy_req):
+            return False
+    def modulus(sec, axis):
+        cls = int(sec.get("section_class") or 3)
+        key = ("Wpl_" if cls in (1, 2) else "Weff_" if cls == 4 else "Wel_") + axis
+        return _safe_float(sec, key)
+    for axis in ("y", "z"):
+        if not meets(modulus(cand_sec, axis) * fy_cand, modulus(req_sec, axis) * fy_req):
+            return False
+        if not meets(_safe_float(cand_sec, "Wel_"+axis) * fy_cand, _safe_float(req_sec, "Wel_"+axis) * fy_req):
+            return False
+    if not meets(_safe_float(cand_sec, "Iw"), _safe_float(req_sec, "Iw")):
         return False
 
     group_size = int(candidate["group_size"])
     family = str(candidate["family"]).upper()
     if group_size == 1 and family == "L":
-        weakest_principal = min(_safe_float(cand_sec, "Iuu"), _safe_float(cand_sec, "Ivv"))
         strongest_required = max(req_Iy, req_Iz)
-        return weakest_principal >= strongest_required
+        return all(meets(_safe_float(cand_sec, axis), strongest_required) for axis in ("Iuu", "Ivv"))
 
-    return _safe_float(cand_sec, "Iy") >= req_Iy and _safe_float(cand_sec, "Iz") >= req_Iz
+    return meets(_safe_float(cand_sec, "Iy"), req_Iy) and meets(_safe_float(cand_sec, "Iz"), req_Iz)
 
 
 def _candidate_score(candidate: Mapping[str, Any], req_sec: Mapping[str, Any], req_length: float) -> float:
@@ -756,7 +814,7 @@ def _save_remaining_stock(items: Sequence[StockItem], csv_path: str) -> None:
         os.makedirs(folder, exist_ok=True)
 
     headers = [
-        "name", "section_family", "fabrication", "section_class", "L",
+        "name", "section_family", "fabrication", "section_class", "grade", "L",
         "w_kN_per_m", "A", "Aeff", "Av", "Av_y", "Av_z",
         "Iy", "Iz", "Iuu", "Ivv", "It", "Iw",
         "iy", "iz",
@@ -817,7 +875,7 @@ def write_sections_used_catalog(
             unique_sections[sec_name] = dict(sec)
 
     headers = [
-        "name", "section_family", "fabrication", "section_class", "w_kN_per_m",
+        "name", "section_family", "fabrication", "section_class", "grade", "w_kN_per_m",
         "A", "Aeff", "Av_y", "Av_z", "Iy", "Iz", "It", "Iw", "iy", "iz",
         "Wel_y", "Wel_z", "Wpl_y", "Wpl_z", "Weff_y", "Weff_z",
         "h", "b", "tf", "tw", "r", "dext", "t", "dint", "Iuu", "Ivv",
@@ -857,6 +915,9 @@ def write_sections_used_catalog(
                 "section_family": sec.get("section_family", "OTHER"),
                 "fabrication": sec.get("fabrication", "built_up"),
                 "section_class": sec.get("section_class", 3),
+                "grade": _csv_value(sec.get("grade") or (
+                    float(sec["fyk"]) / (1000.0 * _scale_factor(units_out, "m") ** 2)
+                    if sec.get("fyk") is not None else None)),
                 "w_kN_per_m": _csv_value(w_kN_per_m),
                 "A": _csv_value(A * factor_area if A is not None else None),
                 "Aeff": _csv_value((_safe_float(sec, "Aeff", default=A) or A) * factor_area if A is not None else None),
@@ -865,7 +926,7 @@ def write_sections_used_catalog(
                 "Iy": _csv_value(Iy * factor_inertia if Iy is not None else None),
                 "Iz": _csv_value(Iz * factor_inertia if Iz is not None else None),
                 "It": _csv_value(_safe_float(sec, "It", default=_safe_float(sec, "J", default=0.0)) * factor_inertia),
-                "Iw": _csv_value(_safe_float(sec, "Iw", default=0.0) * factor_inertia if sec.get("Iw", None) is not None else None),
+                "Iw": _csv_value(_safe_float(sec, "Iw", default=0.0) * factor ** 6 if sec.get("Iw", None) is not None else None),
                 "iy": _csv_value(float(iy) * factor if iy is not None else None),
                 "iz": _csv_value(float(iz) * factor if iz is not None else None),
                 "Wel_y": _csv_value(_safe_float(sec, "Wel_y", default=_safe_float(sec, "Wy", default=0.0)) * factor_modulus if sec.get("Wel_y", sec.get("Wy", None)) is not None else None),
@@ -929,12 +990,14 @@ def match_reused_members(
     section_units_in: str = "cm",
     units_out: str = "m",
     length_units_in: str = "m",
+    new_material_fyk: Optional[float] = None,
     max_cut_length: Optional[float] = None,
     min_remainder_length: float = 0.0,
     group_sizes: Sequence[int] = (1, 2, 4),
     remaining_csv_path: Optional[str] = None,
     report_txt_path: Optional[str] = None,
     verbose: bool = True,
+    section_filter: Optional[Callable[[MemberKey, Mapping[str, Any]], bool]] = None,
 ) -> Dict[str, Any]:
     t_match_start = time.perf_counter()
     stock_items_cached, _ = _load_reuse_stock_cached(
@@ -945,13 +1008,17 @@ def match_reused_members(
     )
     stock_items = copy.deepcopy(list(stock_items_cached))
     lengths = _member_lengths(G, M)
-    member_items = sorted(section_by_member.items(), key=lambda x: _member_priority(x, lengths), reverse=True)
+    default_fyk = (355000.0 * _scale_factor(units_out, "m") ** 2
+                   if new_material_fyk is None else float(new_material_fyk))
+    requirements = {mk: dict(sec, fyk=sec.get("fyk") or default_fyk)
+                    for mk, sec in section_by_member.items()}
+    member_items = sorted(requirements.items(), key=lambda x: _member_priority(x, lengths), reverse=True)
     eligible_set = None if eligible_members is None else {
         ((int(mk[0]), int(mk[1])) if int(mk[0]) < int(mk[1]) else (int(mk[1]), int(mk[0])))
         for mk in eligible_members
     }
 
-    new_section_by_member: Dict[MemberKey, SectionDict] = {mk: _clone_section(sec) for mk, sec in section_by_member.items()}
+    new_section_by_member: Dict[MemberKey, SectionDict] = {mk: _clone_section(sec) for mk, sec in requirements.items()}
     section_name_by_member: Dict[MemberKey, str] = {mk: str(sec.get("name", "")) for mk, sec in new_section_by_member.items()}
     reused_records: List[Dict[str, Any]] = []
     unmatched_members: List[MemberKey] = []
@@ -984,6 +1051,8 @@ def match_reused_members(
             req_length=req_length,
             max_cut_length=max_cut_length,
             group_sizes=group_sizes,
+            section_filter=(None if section_filter is None
+                            else lambda section: section_filter(mk, section)),
         )
         t_search_single_total += float(search_stats.get("time_single_search_s", 0.0))
         t_search_group_total += float(search_stats.get("time_group_search_s", 0.0))

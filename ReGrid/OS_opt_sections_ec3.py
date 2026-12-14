@@ -273,6 +273,7 @@ def _build_elastic_state(
     merchant_rankine_min: float = 1.0,
     merchant_rankine_mode_index: Optional[int] = None,
     internal_quiet: bool = True,
+    torsional_buckling: bool = False,
 ) -> Dict[str, Any]:
     material_d = _parse_material(material)
     tangent_kwargs = dict(system="FullGeneral", numberer="RCM", constraints="Plain", algorithm="Newton")
@@ -397,6 +398,7 @@ def _build_elastic_state(
         gamma_M2=gamma_M2,
         beta=beta,
         alpha_LT=alpha_LT,
+        torsional_buckling=torsional_buckling,
         compression_sign=compression_sign,
         aggregate_by_member=True,
         print_summary=False,
@@ -506,6 +508,7 @@ def _pick_first_feasible_section_for_member(
             gamma_M2=float(gamma_M2),
             kc=1.0,
             beta=float(beta),
+            torsional_buckling=torsional_buckling,
             alpha_LT_user=alpha_LT,
         )
         last_idx = idx
@@ -728,6 +731,7 @@ def _terminal_force_group_feasibility_plan(
     alpha_LT: Optional[float],
     dcr_limit: float,
     compression_sign: str,
+    torsional_buckling: bool = False,
 ) -> Tuple[Dict[str, int], int, float]:
     upgraded_idx = dict(group_to_idx)
     changed = 0
@@ -747,6 +751,7 @@ def _terminal_force_group_feasibility_plan(
             alpha_LT=alpha_LT,
             dcr_limit=dcr_limit,
             current_index=int(group_to_idx[gname]),
+            torsional_buckling=torsional_buckling,
             compression_sign=compression_sign,
         )
         local_dcr_max = max(local_dcr_max, float(info.get("group_dcr_max", info.get("dcr", float("inf")))))
@@ -1063,6 +1068,7 @@ def _pick_first_feasible_section_for_group(
     dcr_limit: float,
     current_index: int,
     compression_sign: str,
+    torsional_buckling: bool = False,
 ) -> Tuple[int, Dict[str, Any]]:
     last_idx = int(current_index)
     last_info: Dict[str, Any] = {"dcr": float("inf")}
@@ -1089,6 +1095,7 @@ def _pick_first_feasible_section_for_group(
                 gamma_M2=float(gamma_M2),
                 kc=1.0,
                 beta=float(beta),
+                torsional_buckling=torsional_buckling,
                 alpha_LT_user=alpha_LT,
             )
             dcr = float(info.get("dcr", float("inf")))
@@ -1400,6 +1407,7 @@ def optimize_sections_ec3(
     verbose: Union[bool, int] = True,
     opt_verbose: Optional[int] = None,
     group_report_path: Optional[str] = "outputs/opt_mech_2_group_report.txt",
+    torsional_buckling: bool = False,
 ) -> Dict[str, Any]:
     verbosity = int(opt_verbose) if opt_verbose is not None else (1 if bool(verbose) else 0)
     if candidate_sections is None:
@@ -1484,7 +1492,7 @@ def optimize_sections_ec3(
 
     def _build_state_timed(*args, phase: str = "base", **kwargs):
         t0 = time.perf_counter()
-        state = _build_elastic_state(*args, **kwargs)
+        state = _build_elastic_state(*args, torsional_buckling=torsional_buckling, **kwargs)
         dt = time.perf_counter() - t0
         mech_timing["state_calls_total"] += 1
         mech_timing["state_time_total_s"] += dt
@@ -2113,6 +2121,7 @@ def optimize_sections_ec3(
                     beta=beta,
                     alpha_LT=alpha_LT,
                     dcr_limit=dcr_limit,
+                    torsional_buckling=torsional_buckling,
                     compression_sign=compression_sign,
                 )
                 if forced_changed > 0:
@@ -2237,6 +2246,7 @@ def optimize_sections_ec3(
                 alpha_LT=alpha_LT,
                 dcr_limit=dcr_limit,
                 current_index=int(group_to_idx[gname]),
+                torsional_buckling=torsional_buckling,
                 compression_sign=compression_sign,
             )
             local_dcr_max = max(local_dcr_max, float(info.get("group_dcr_max", info.get("dcr", float("inf")))))

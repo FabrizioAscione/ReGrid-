@@ -12,7 +12,7 @@ import numpy as np
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from pareto_plot_style import save_pareto_figure
+from pareto_plot_style import fit_pareto_3d_axes, save_pareto_figure
 from transparent_plots import configure_transparent_matplotlib_saves
 
 configure_transparent_matplotlib_saves()
@@ -841,6 +841,7 @@ class ParetoSelectionApp:
                 ax.zaxis.set_pane_color((0.98, 0.985, 0.99, 1.0))
             except Exception:
                 pass
+            fit_pareto_3d_axes(ax, display_coords)
             self._pareto_initial_limits_3d = (ax.get_xlim3d(), ax.get_ylim3d(), ax.get_zlim3d())
             ax.legend(loc="best")
             self._rebuild_projection_2d_views()
@@ -1507,6 +1508,7 @@ class ParetoSelectionApp:
             continue_requested=True,
             continue_generations=extra_generations,
         )
+        print(f"# SAVED PARETO | continue_requested=1 | extra_generations={extra_generations} | closing_gui=1", flush=True)
         self._close_window()
 
     def _on_cancel(self) -> None:
@@ -1565,6 +1567,12 @@ class ParetoSelectionApp:
         if self._closed:
             return
         self._closed = True
+        # Matplotlib can leave other Tk windows alive. Destroying this root
+        # alone then does not guarantee that the shared Tk event loop returns.
+        try:
+            self.root.quit()
+        except tk.TclError:
+            pass
         self._cleanup_tk_resources()
         try:
             if self.root.winfo_exists():

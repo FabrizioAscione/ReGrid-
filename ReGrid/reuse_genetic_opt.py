@@ -44,6 +44,12 @@ if _HAS_PYMOO:
         LHS = None
 
 
+def resolve_population_size(ctx, configured):
+    if configured is None:
+        return max(4, 10 * len(build_decision_bounds(ctx)[0]))
+    return max(4, int(configured))
+
+
 @dataclass
 class ReuseGeneticAlgorithmSettings:
     population_size: int = 12
@@ -155,6 +161,13 @@ def build_resume_settings(
         all_evaluations,
         expected_size=max(1, int(base_settings.population_size)),
     )
+    # The first resumed generation replays the saved population. It records
+    # its own summary, so only seed the history with earlier generations.
+    history_by_generation = {
+        int(entry["generation"]): entry
+        for entry in previous_result.history or []
+        if int(entry["generation"]) < last_generation
+    }
     return ReuseGeneticAlgorithmSettings(
         population_size=base_settings.population_size,
         n_generations=extra_generations + 1,
@@ -176,7 +189,7 @@ def build_resume_settings(
         initial_cache=all_evaluations,
         candidate_id_start=candidate_id_start,
         generation_offset=max(0, int(last_generation) - 1),
-        history_seed=list(previous_result.history or []),
+        history_seed=[history_by_generation[generation] for generation in sorted(history_by_generation)],
         progress_heartbeat_s=base_settings.progress_heartbeat_s,
         candidate_stall_timeout_s=base_settings.candidate_stall_timeout_s,
         suppress_evaluation_output=base_settings.suppress_evaluation_output,
@@ -205,6 +218,17 @@ def _coerce_csv_int(value: Any, default: Optional[int] = None) -> Optional[int]:
         return int(number)
     except Exception:
         return default
+
+
+def validate_saved_decision_labels(path, ctx):
+    with open(path, newline="", encoding="utf-8-sig") as metrics_file:
+        first_row = next(csv.DictReader(metrics_file), {})
+    saved_labels = first_row.get("decision_labels")
+    if saved_labels and json.loads(saved_labels) != decision_variable_labels(ctx):
+        raise ValueError("The saved decision variables do not match the current run configuration.")
+    saved_torsional_check = first_row.get("torsional_buckling", "0") == "1"
+    if saved_torsional_check != ctx.torsional_buckling:
+        raise ValueError("The torsional buckling setting differs from the saved evaluations. Start a new optimisation.")
 
 
 def load_candidate_metrics_csv(path: str) -> List[CandidateEvaluation]:
@@ -384,6 +408,8 @@ _CANDIDATE_METRICS_FIELDNAMES = [
     "reuse_efficiency",
     "reuse_ratio_members",
     "dcr_max",
+    "torsional_buckling",
+    "torsional_dcr_max",
     "dcr_mean",
     "max_abs_uz",
     "merchant_rankine",
@@ -398,11 +424,6 @@ _CANDIDATE_METRICS_FIELDNAMES = [
     "mscrap",
     "lscrap",
     "n_cuts",
-    "diagonal_topology_enabled",
-    "diagonal_topology_pattern",
-    "diagonal_topology_group_count",
-    "diagonal_candidate_count",
-    "diagonal_active_count",
     "new_reference_ec",
     "new_reference_cost",
     "new_reference_dcr_max",
@@ -945,6 +966,8 @@ def candidate_metrics_row(
         "reuse_efficiency": _objective_value(evaluation, "reuse_efficiency"),
         "reuse_ratio_members": _objective_value(evaluation, "reuse_ratio_members"),
         "dcr_max": evaluation.meta.get("dcr_max", None),
+        "torsional_buckling": int(ctx.torsional_buckling),
+        "torsional_dcr_max": evaluation.meta.get("torsional_dcr_max"),
         "dcr_mean": evaluation.meta.get("dcr_mean", None),
         "max_abs_uz": evaluation.meta.get("max_abs_uz", None),
         "merchant_rankine": evaluation.meta.get("merchant_rankine", None),
@@ -955,11 +978,6 @@ def candidate_metrics_row(
         "mscrap": evaluation.meta.get("mscrap", None),
         "lscrap": evaluation.meta.get("lscrap", None),
         "n_cuts": evaluation.meta.get("n_cuts", None),
-        "diagonal_topology_enabled": int(bool(evaluation.meta.get("diagonal_topology_enabled", False))),
-        "diagonal_topology_pattern": evaluation.meta.get("diagonal_topology_pattern", ""),
-        "diagonal_topology_group_count": evaluation.meta.get("diagonal_topology_group_count", None),
-        "diagonal_candidate_count": evaluation.meta.get("diagonal_candidate_count", None),
-        "diagonal_active_count": evaluation.meta.get("diagonal_active_count", None),
         "new_reference_ec": evaluation.meta.get("new_reference_ec", None),
         "new_reference_cost": evaluation.meta.get("new_reference_cost", None),
         "new_reference_dcr_max": evaluation.meta.get("new_reference_dcr_max", None),
@@ -2553,7 +2571,7 @@ def _run_pymoo_optimization(
     res = minimize(
         problem,
         algorithm,
-        ("n_gen", max(1, requested_generations - 1)),
+        ("n_gen", requested_generations),
         seed=settings.seed,
         verbose=False,
         callback=_callback,

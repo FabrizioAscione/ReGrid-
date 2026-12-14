@@ -4,6 +4,20 @@ from transparent_plots import configure_transparent_matplotlib_saves
 configure_transparent_matplotlib_saves()
 
 import matplotlib.pyplot as plt
+from deformation_viewer import deformation_scale, plot_deformation_segment, finish_deformation_plot
+
+
+def _current_deformation_scale(sf, target_ratio, max_scale):
+    import openseespy.opensees as ops
+    coordinates, displacements = [], []
+    for nid in ops.getNodeTags():
+        coordinates.append(ops.nodeCoord(int(nid))[:3])
+        try:
+            displacements.append([ops.nodeDisp(int(nid), dof) for dof in (1, 2, 3)])
+        except Exception:
+            displacements.append([0.0, 0.0, 0.0])
+    return deformation_scale(coordinates, displacements, sf,
+                             target_ratio=target_ratio, max_scale=max_scale)
 
 def _import_opsvis():
     try:
@@ -70,7 +84,7 @@ import openseespy.opensees as ops
 
 def plot_deformed_mesh_mpl(
     G, M,
-    sf=1.0,
+    sf=None,
     ax=None,
     mode="subelements",  # "subelements" oppure "members"
     ele_data=None,
@@ -89,7 +103,11 @@ def plot_deformed_mesh_mpl(
     lw_plastic=2.2,
 
     show_undeformed=False,
+    auto_scale_ratio=0.03,
+    max_auto_scale=10.0,
+    html_path=None,
 ):
+    sf = _current_deformation_scale(sf, auto_scale_ratio, max_auto_scale)
     if ax is None:
         fig = plt.figure()
         ax = fig.add_subplot(111, projection="3d")
@@ -148,10 +166,9 @@ def plot_deformed_mesh_mpl(
 
             cc, lw = _style_for_element(e)
 
-            ax.plot(
-                [xa + sf*uxa, xb + sf*uxb],
-                [ya + sf*uya, yb + sf*uyb],
-                [za + sf*uza, zb + sf*uzb],
+            plot_deformation_segment(
+                ax, [(xa, ya, za), (xb, yb, zb)],
+                [(uxa, uya, uza), (uxb, uyb, uzb)], sf,
                 color=cc, linewidth=lw
             )
 
@@ -202,35 +219,19 @@ def plot_deformed_mesh_mpl(
             else:
                 cc, lw = color_stable, lw_stable
 
-            ax.plot(
-                [xa + sf*uxa, xb + sf*uxb],
-                [ya + sf*uya, yb + sf*uyb],
-                [za + sf*uza, zb + sf*uzb],
+            plot_deformation_segment(
+                ax, [(xa, ya, za), (xb, yb, zb)],
+                [(uxa, uya, uza), (uxb, uyb, uzb)], sf,
                 color=cc, linewidth=lw
             )
 
     else:
         raise ValueError("mode must be 'subelements' or 'members'.")
 
-    # -------------------- AXIS LIMITS (da OpenSees) --------------------
-    try:
-        tags = ops.getNodeTags()
-        xyz = np.array([ops.nodeCoord(int(n)) for n in tags], dtype=float)
-        x_min, x_max = xyz[:, 0].min(), xyz[:, 0].max()
-        y_min, y_max = xyz[:, 1].min(), xyz[:, 1].max()
-        z_min, z_max = xyz[:, 2].min(), xyz[:, 2].max()
-        max_range = max(x_max - x_min, y_max - y_min, z_max - z_min)
-        x_mid = 0.5*(x_max + x_min)
-        y_mid = 0.5*(y_max + y_min)
-        z_mid = 0.5*(z_max + z_min)
-        ax.set_xlim(x_mid - max_range/2, x_mid + max_range/2)
-        ax.set_ylim(y_mid - max_range/2, y_mid + max_range/2)
-        ax.set_zlim(z_mid - max_range/2, z_mid + max_range/2)
-    except Exception:
-        pass
 
     ax.set_axis_off()
-    return ax
+    return finish_deformation_plot(ax, sf, target_ratio=auto_scale_ratio,
+                                   max_scale=max_auto_scale, html_path=html_path)
 
 
 
@@ -252,7 +253,7 @@ def _axial_N_basic(eleTag):
 
 def plot_deformed_mesh_tension_compression_mpl(
     G, M,
-    sf=1.0,
+    sf=None,
     ax=None,
     mode="subelements",           # "subelements" oppure "members"
     ele_data=None,                # atteso: {"ele_tags":[...]} e/o {"local_instability":{member_key:{"subEles":[...]}}}
@@ -262,6 +263,9 @@ def plot_deformed_mesh_tension_compression_mpl(
     color_zero="0.7",             # grigio
     lw=1.6,
     show_undeformed=False,
+    auto_scale_ratio=0.03,
+    max_auto_scale=10.0,
+    html_path=None,
 ):
     """
     Plot deformata 3D colorando per segno di N assiale:
@@ -273,6 +277,7 @@ def plot_deformed_mesh_tension_compression_mpl(
       - "subelements": disegna tutti gli elementi in ele_data["ele_tags"]
       - "members": disegna solo i members in M["members"] e (se possibile) stima N medio dai subEles
     """
+    sf = _current_deformation_scale(sf, auto_scale_ratio, max_auto_scale)
     if ax is None:
         fig = plt.figure()
         ax = fig.add_subplot(111, projection="3d")
@@ -326,10 +331,9 @@ def plot_deformed_mesh_tension_compression_mpl(
             N = _axial_N_basic(e)
             cc = _color_from_N(N)
 
-            ax.plot(
-                [xa + sf*uxa, xb + sf*uxb],
-                [ya + sf*uya, yb + sf*uyb],
-                [za + sf*uza, zb + sf*uzb],
+            plot_deformation_segment(
+                ax, [(xa, ya, za), (xb, yb, zb)],
+                [(uxa, uya, uza), (uxb, uyb, uzb)], sf,
                 color=cc, linewidth=lw
             )
 
@@ -372,35 +376,19 @@ def plot_deformed_mesh_tension_compression_mpl(
 
             cc = _color_from_N(Nmem)
 
-            ax.plot(
-                [xa + sf*uxa, xb + sf*uxb],
-                [ya + sf*uya, yb + sf*uyb],
-                [za + sf*uza, zb + sf*uzb],
+            plot_deformation_segment(
+                ax, [(xa, ya, za), (xb, yb, zb)],
+                [(uxa, uya, uza), (uxb, uyb, uzb)], sf,
                 color=cc, linewidth=lw
             )
 
     else:
         raise ValueError("mode must be 'subelements' or 'members'.")
 
-    # -------------------- AXIS LIMITS --------------------
-    try:
-        tags = ops.getNodeTags()
-        xyz = np.array([ops.nodeCoord(int(n)) for n in tags], dtype=float)
-        x_min, x_max = xyz[:, 0].min(), xyz[:, 0].max()
-        y_min, y_max = xyz[:, 1].min(), xyz[:, 1].max()
-        z_min, z_max = xyz[:, 2].min(), xyz[:, 2].max()
-        max_range = max(x_max - x_min, y_max - y_min, z_max - z_min)
-        x_mid = 0.5*(x_max + x_min)
-        y_mid = 0.5*(y_max + y_min)
-        z_mid = 0.5*(z_max + z_min)
-        ax.set_xlim(x_mid - max_range/2, x_mid + max_range/2)
-        ax.set_ylim(y_mid - max_range/2, y_mid + max_range/2)
-        ax.set_zlim(z_mid - max_range/2, z_mid + max_range/2)
-    except Exception:
-        pass
 
     ax.set_axis_off()
-    return ax
+    return finish_deformation_plot(ax, sf, target_ratio=auto_scale_ratio,
+                                   max_scale=max_auto_scale, html_path=html_path)
 
 
 

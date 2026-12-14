@@ -111,6 +111,7 @@ def _candidate_from_metrics_row(row: Dict[str, str], objective_names: Sequence[s
         "ec",
         "dcr_max",
         "dcr_mean",
+        "torsional_dcr_max",
         "max_abs_uz",
         "merchant_rankine",
         "reused_mass",
@@ -145,6 +146,8 @@ def _candidate_from_metrics_row(row: Dict[str, str], objective_names: Sequence[s
         if key in row and row.get(key, "") != "":
             value = _safe_float(row.get(key))
             meta[key] = int(value) if key == "n_cuts" and value == int(value) else value
+    if row.get("torsional_buckling", "") != "":
+        meta["torsional_buckling"] = _safe_bool(row["torsional_buckling"])
     for key in ("comparison_reference_mode", "comparison_reference_label"):
         raw_value = row.get(key, "")
         if raw_value != "":

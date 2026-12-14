@@ -9,7 +9,8 @@ from OS_nodes import define_nodes
 from OS_run import run_elastic_static_analysis
 from OS_start import init_model
 from export_dxf import export_dxf
-from genetic_grid_helpers import build_quarter_mirror_move_spec, describe_move_spec
+from genetic_grid_helpers import build_quarter_mirror_move_spec, build_diagonal_mask_spec, build_reuse_member_mask_spec, describe_move_spec
+from mesh import define_mesh
 from geometry import define_geometry, write_nodes_to_txt
 from import_section import get_section_properties, load_section_catalog
 from materials import define_material
@@ -40,6 +41,9 @@ def main():
     parser.add_argument("--nx", type=int, default=9)
     parser.add_argument("--ny", type=int, default=9)
     parser.add_argument("--grid", type=int, default=1)
+    parser.add_argument("--diagonal-mask", action="store_true", help="Let the GA switch existing mesh diagonals on/off.")
+    parser.add_argument("--diagonal-mode", default="symmetric", choices=("symmetric", "member"))
+    parser.add_argument("--reuse-member-mask", action="store_true", help="Also test the independent reuse mask.")
     parser.add_argument("--csv-path", type=str, default="sections_1.csv")
     parser.add_argument("--reuse-csv-path", type=str, default="Database_reuse_1.csv")
     parser.add_argument("--units-in", type=str, default="cm")
@@ -65,6 +69,11 @@ def main():
     G = define_geometry(args.geom, args.B, args.L, f, args.nx, args.ny, args.grid)
     move_spec = build_quarter_mirror_move_spec(G, x_move_range=args.x_range, y_move_range=args.y_range)
     print(f"# REUSE GENETIC SMOKE | {describe_move_spec(move_spec)}")
+    base_M = define_mesh(G, args.grid)
+    diagonal_spec = build_diagonal_mask_spec(G, base_M, mode=args.diagonal_mode) if args.diagonal_mask else None
+    reuse_spec = build_reuse_member_mask_spec(
+        G, diagonal_spec.get("reuse_mesh", base_M) if diagonal_spec else base_M, mode="symmetric"
+    ) if args.reuse_member_mask else None
 
     catalog = load_section_catalog(args.csv_path, sep=";", encoding="utf-8", name_col_index=0)
     candidate_sections = get_section_properties(
@@ -100,6 +109,13 @@ def main():
         el_ele=el_ele,
         apply_loads=sf_load_as_nodal_xy_projection,
         run_static=run_elastic_static_analysis,
+        base_M=base_M,
+        reuse_base_mesh_topology=True,
+        diagonal_mask_enabled=bool(args.diagonal_mask),
+        diagonal_mask_mode=args.diagonal_mode,
+        diagonal_mask_groups=tuple(diagonal_spec["groups"] if diagonal_spec else ()),
+        reuse_member_mask_enabled=bool(args.reuse_member_mask),
+        reuse_member_mask_groups=tuple(reuse_spec["groups"] if reuse_spec else ()),
         candidate_sections=candidate_sections,
         mecc_opt=args.mecc_opt,
         initial_section_name="Ø 139,7 s 14,2",

@@ -1,16 +1,48 @@
 """Physical sizes and typography shared by Pareto image exports."""
 
 from matplotlib.text import Text
-from matplotlib.ticker import FixedLocator, MaxNLocator
+from matplotlib.ticker import MaxNLocator
+import numpy as np
 
 
 PARETO_3D_SIZE = (6.5 / 2.54, 6.5 / 2.54)
 PARETO_2D_SIZE = (4.5 / 2.54, 2.0 / 2.54)
+# Legacy tick presets for the 2D publication/editor panels only.
+# Never use these as hard bounds for a 3D cloud.
 PARETO_AXIS_TICKS = {
     "pi_mass": (0, 0.25, 0.5, 0.75, 1),
     "pi_ec": (0, 1, 2, 3, 4, 5),
     "pi_cost": (0, 0.5, 1, 1.5),
 }
+
+
+def pareto_3d_bounds(coords):
+    coords = np.asarray(coords, dtype=float).reshape((-1, 3))
+    coords = coords[np.isfinite(coords).all(axis=1)]
+    bounds = []
+    for index in range(3):
+        if len(coords):
+            low, high = float(coords[:, index].min()), float(coords[:, index].max())
+            span = high - low
+            pad = 0.08 * (span if span > 0 else max(1.0, abs(low)))
+            bounds.append((low - pad, high + pad))
+        else:
+            bounds.append((0.0, 1.0))
+    return bounds
+
+def fit_pareto_3d_axes(ax, coords=None):
+    """Include every finite scatter point with a margin on each objective axis."""
+    if coords is None:
+        clouds = []
+        for collection in ax.collections:
+            offsets = getattr(collection, "_offsets3d", None)
+            if offsets is not None:
+                clouds.append(np.ma.column_stack(offsets).filled(np.nan))
+        coords = np.vstack(clouds) if clouds else np.empty((0, 3))
+    setters = (ax.set_xlim3d, ax.set_ylim3d, ax.set_zlim3d)
+    for axis, setter, bounds in zip((ax.xaxis, ax.yaxis, ax.zaxis), setters, pareto_3d_bounds(coords)):
+        setter(*bounds)
+        axis.set_major_locator(MaxNLocator(nbins=3, min_n_ticks=2))
 
 
 def save_pareto_figure(fig, path, *, is_3d=False, view=None):
@@ -84,13 +116,8 @@ def _save_styled_3d(fig, path, *, view=None):
     ax.set_position([0.02, 0.14, 0.84, 0.82])
     if view is not None:
         ax.set_position([0.10, 0.14, 0.78, 0.78])
+    fit_pareto_3d_axes(ax)
     for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
-        ticks = PARETO_AXIS_TICKS.get(axis.get_label_text())
-        if ticks is not None:
-            axis.set_view_interval(ticks[0], ticks[-1], ignore=True)
-            axis.set_major_locator(FixedLocator(ticks))
-        else:
-            axis.set_major_locator(MaxNLocator(nbins=2, min_n_ticks=2))
         axis.line.set_linewidth(0.5)
         axis.labelpad = 1
         axis.set_pane_color((1, 1, 1, 0))
