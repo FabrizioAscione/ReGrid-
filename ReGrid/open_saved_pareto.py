@@ -80,15 +80,17 @@ def parse_args():
 
 def _run_headless_continue(args, extra_generations: int) -> str:
     os.environ.setdefault("MPLBACKEND", "Agg")
+    print(f"# SAVED PARETO | continue_stage=loading_saved_front | extra_generations={extra_generations}", flush=True)
 
     from saved_pareto_loader import load_saved_pareto_front
     from saved_pareto_runtime import SavedParetoRuntime
 
-    _, _, objective_names = load_saved_pareto_front(
+    pareto_front, all_evaluations, objective_names = load_saved_pareto_front(
         output_dir=args.output_dir,
         pareto_json_path=args.pareto_json,
         metrics_csv_path=args.metrics_csv,
     )
+    print(f"# SAVED PARETO | continue_stage=building_runtime | pareto={len(pareto_front)} | saved_candidates={len(all_evaluations)}", flush=True)
     runtime = SavedParetoRuntime(
         output_dir=args.output_dir,
         objective_names=objective_names,
@@ -100,6 +102,7 @@ def _run_headless_continue(args, extra_generations: int) -> str:
 def _spawn_headless_continue(args, extra_generations: int) -> None:
     cmd = [
         sys.executable,
+        "-u",
         os.path.abspath(__file__),
         "--output-dir",
         str(args.output_dir),
@@ -114,6 +117,8 @@ def _spawn_headless_continue(args, extra_generations: int) -> None:
         cmd.extend(["--metrics-csv", str(args.metrics_csv)])
     env = dict(os.environ)
     env.setdefault("MPLBACKEND", "Agg")
+    env["PYTHONUNBUFFERED"] = "1"
+    print(f"# SAVED PARETO | continue_stage=starting_process | extra_generations={extra_generations}", flush=True)
     subprocess.run(cmd, check=True, env=env)
 
 

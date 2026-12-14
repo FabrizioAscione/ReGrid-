@@ -102,6 +102,7 @@ def solve_genetic_fast_mech(
     first_new_node_tag: int = 2000,
     update_G: bool = False,
     area_mode: str = "faces",
+    torsional_buckling: bool = False,
 ) -> Dict[str, Any]:
     if not candidate_sections:
         raise ValueError("candidate_sections is empty.")
@@ -152,6 +153,7 @@ def solve_genetic_fast_mech(
             gamma_M2=gamma_M2,
             beta=beta,
             alpha_LT=alpha_LT,
+            torsional_buckling=torsional_buckling,
             compression_sign=compression_sign,
             dlim=dlim,
             compute_buckling=False,
@@ -204,6 +206,7 @@ def solve_genetic_fast_mech(
             gamma_M2=gamma_M2,
             beta=beta,
             alpha_LT=alpha_LT,
+            torsional_buckling=torsional_buckling,
             compression_sign=compression_sign,
             dlim=dlim,
             compute_buckling=True,

@@ -206,6 +206,71 @@ def _faces_from_xy_cells(nodes, x_lines, y_lines):
     return faces
 
 
+def _split_members_at_nodes(nodes, members):
+    """Make every existing point on a plan edge an actual shared endpoint."""
+    out = set()
+    span = max(max(p[i] for p in nodes.values()) - min(p[i] for p in nodes.values()) for i in (0, 1))
+    tol = max(span * 1e-8, 1e-7)
+    for a, b in members:
+        xa, ya, _ = nodes[a]
+        xb, yb, _ = nodes[b]
+        dx, dy = xb - xa, yb - ya
+        length2 = dx * dx + dy * dy
+        if length2 <= tol * tol:
+            raise ValueError(f"Plan edge {(a, b)} has zero length.")
+        points = [(0.0, a), (1.0, b)]
+        for nid, (x, y, _) in nodes.items():
+            if nid in (a, b):
+                continue
+            t = ((x - xa) * dx + (y - ya) * dy) / length2
+            if tol / math.sqrt(length2) < t < 1.0 - tol / math.sqrt(length2):
+                if abs((x - xa) * dy - (y - ya) * dx) <= tol * math.sqrt(length2):
+                    points.append((t, nid))
+        points.sort()
+        out.update(_edge(first[1], second[1]) for first, second in zip(points, points[1:]))
+    return sorted(out)
+
+
+def _bounded_plan_faces(nodes, members):
+    """Walk the bounded faces of a connected planar member graph, CCW."""
+    adjacent = defaultdict(list)
+    for a, b in members:
+        adjacent[a].append(b)
+        adjacent[b].append(a)
+    for a, neighbors in adjacent.items():
+        x, y, _ = nodes[a]
+        neighbors.sort(key=lambda b: math.atan2(nodes[b][1] - y, nodes[b][0] - x))
+    visited = set()
+    polygons = []
+    for a in sorted(adjacent):
+        for b in adjacent[a]:
+            if (a, b) in visited:
+                continue
+            start, current = (a, b), (a, b)
+            polygon = []
+            while current not in visited:
+                visited.add(current)
+                u, v = current
+                polygon.append(u)
+                neighbors = adjacent[v]
+                current = (v, neighbors[(neighbors.index(u) - 1) % len(neighbors)])
+            if current != start:
+                raise ValueError("Invalid planar member graph while extracting boundary cells.")
+            area2 = sum(nodes[u][0] * nodes[v][1] - nodes[v][0] * nodes[u][1]
+                        for u, v in zip(polygon, polygon[1:] + polygon[:1]))
+            if area2 > 1e-9:
+                if len(set(polygon)) != len(polygon):
+                    raise ValueError("A mesh face has a dangling member or repeated vertex.")
+                polygons.append(polygon)
+    return polygons
+
+
+
+
+
+
+
+
 
 
 def _kiewitt8_ring_boundary_node(ring_nodes, ring_index, sector_index):
@@ -325,7 +390,35 @@ def _kiewitt8_faces_and_members(G):
     }
 
 
+
+
 def define_mesh(G, grid):
+    """Build grid=1, or a clipped single-diagonal grid=2 mirrored in quarters."""
+    if grid not in (1, 2):
+        raise ValueError("grid must be 1 (quadrangular) or 2 (mirrored triangular mesh).")
+    # Rebuilding a previously diagonalized geometry must not retain stale centres.
+    old_generated = set(G.get("node_sets", {}).get("diagonal_centers", []))
+    old_generated.update(G.get("node_sets", {}).get("mesh_derived_nodes", []))
+    old_generated.update(G.get("node_sets", {}).get("triangulation_nodes", []))
+    if old_generated:
+        for nid in old_generated:
+            G["nodes"].pop(nid, None)
+            G.get("nodes_internal", {}).pop(nid, None)
+            G.get("nodes_boundary", {}).pop(nid, None)
+        def clean_sets(mapping):
+            for key, value in mapping.items():
+                if isinstance(value, dict):
+                    clean_sets(value)
+                elif isinstance(value, list):
+                    mapping[key] = [n for n in value if n not in old_generated]
+        clean_sets(G["node_sets"])
+    if grid == 1 or int(G.get("meta", {}).get("geom", 0)) == 4:
+        return _define_orthogonal_mesh(G, 1)
+    from triangulated_grid import define_triangulated_mesh
+    return define_triangulated_mesh(G)
+
+
+def _define_orthogonal_mesh(G, grid):
     """
     FreeGrid-oriented mesh generator.
 

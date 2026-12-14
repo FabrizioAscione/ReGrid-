@@ -1,6 +1,7 @@
 """Render the best saved PM, PC and Ps designs using their assigned sections."""
 
 import ast
+from collections import Counter
 import csv
 import html
 import json
@@ -9,9 +10,8 @@ from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.colors import Normalize
 from matplotlib.collections import LineCollection
-from matplotlib.patches import Polygon
+from matplotlib.patches import Patch, Polygon
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 import numpy as np
 
@@ -46,15 +46,17 @@ def area_colormap(source):
     )
 
 
-def member_color(row, area_norm):
+def member_color(row, color_scale):
+    if isinstance(color_scale, dict):
+        return color_scale[section_name(row)]
     source = row["source"].strip().lower()
     if source not in SOURCE_CMAPS:
         raise ValueError(f"Provenienza asta non riconosciuta: {row['source']!r}")
-    return area_colormap(source)(area_norm(area_cm2(row)))
+    return area_colormap(source)(color_scale(area_cm2(row)))
 
 
-def area_legend_html(area_norm, sources=None):
-    low, high = area_norm.vmin, area_norm.vmax
+def area_legend_html(color_scale, sources=None):
+    low, high = color_scale.vmin, color_scale.vmax
     entries = []
     sources = SOURCE_CMAPS if sources is None else sources
     for source in sources:
@@ -117,7 +119,7 @@ def read_model(folder):
     return nodes, members, sections, transforms
 
 
-def build_model(folder, area_norm):
+def build_model(folder, color_scale):
     nodes, members, sections, transforms = read_model(folder)
     faces, face_colors, segments, line_colors, section_records = [], [], [], [], []
     for member in members:
@@ -127,7 +129,7 @@ def build_model(folder, area_norm):
         assert row["section_units"] == "m"
         assert abs(np.linalg.norm(b-a)-float(row["member_length_m"])) < 1e-5
         name = section_name(row)
-        color = member_color(row, area_norm)
+        color = member_color(row, color_scale)
         sec = {k:float(row[k]) for k in ("h","b","tf","tw","dext","t","dint") if row.get(k)}
         sec["section_family"] = row["section_family"]
         x = (b-a)/np.linalg.norm(b-a)
@@ -168,11 +170,12 @@ def decorate_3d(ax, model):
         axis.set_pane_color((1,1,1,0))
 
 
-def save_plot(model, title, path, area_norm, solid=False, plan=False):
+def save_plot(model, title, path, color_scale, solid=False, plan=False):
     fig = plt.figure(figsize=(10,7))
     ax = fig.add_subplot(111) if plan else fig.add_subplot(111,projection="3d")
+    line_width = 1.5 if isinstance(color_scale, dict) else 3.0
     if plan:
-        ax.add_collection(LineCollection(model["segments"][:,:,:2],colors=model["line_colors"],linewidths=3.0))
+        ax.add_collection(LineCollection(model["segments"][:,:,:2],colors=model["line_colors"],linewidths=line_width))
         ax.autoscale()
         ax.set_aspect("equal")
         ax.set(xlabel="X [m]",ylabel="Y [m]")
@@ -183,53 +186,65 @@ def save_plot(model, title, path, area_norm, solid=False, plan=False):
             ax.add_collection3d(Poly3DCollection(model["faces"],facecolors=model["face_colors"],
                                                 edgecolors=model["face_colors"],linewidths=0,shade=True,zsort="average"))
         else:
-            ax.add_collection3d(Line3DCollection(model["segments"],colors=model["line_colors"],linewidths=3.0))
+            ax.add_collection3d(Line3DCollection(model["segments"],colors=model["line_colors"],linewidths=line_width))
         decorate_3d(ax,model)
     ax.grid(False)
     ax.set_axis_off()
     ax.set_position([0.01,0.04,0.64,0.90])
-    sources = [source for source in SOURCE_CMAPS
-               if any(row["source"].strip().lower() == source for row in model["sections"])]
-    for index, source in enumerate(sources):
-        label, _ = SOURCE_CMAPS[source]
-        colorbar_ax = fig.add_axes([0.70, 0.63 - index * 0.29, 0.27, 0.04])
-        scalar = matplotlib.cm.ScalarMappable(norm=area_norm, cmap=area_colormap(source))
-        colorbar = fig.colorbar(scalar, cax=colorbar_ax, orientation="horizontal")
-        colorbar.set_ticks(np.linspace(area_norm.vmin, area_norm.vmax, 4))
-        colorbar.ax.xaxis.set_major_formatter(matplotlib.ticker.FormatStrFormatter("%.1f"))
-        colorbar.ax.tick_params(labelsize=8, length=2, pad=2)
-        colorbar.ax.set_title(f"{label} · Area [cm²]", loc="left", fontsize=9, pad=6)
+    if isinstance(color_scale, dict):
+        counts=Counter(row["section"] for row in model["sections"])
+        colors={row["section"]:color for row,color in zip(model["sections"],model["line_colors"])}
+        handles=[Patch(facecolor=colors[name],edgecolor="none",label=f"{name} ({counts[name]})")
+                 for name in sorted(counts)]
+        fig.legend(handles=handles,title="Sezioni (numero di aste)",loc="center left",
+                   bbox_to_anchor=(0.67,0.49),frameon=False,fontsize=9,title_fontsize=9,
+                   handlelength=1.2,handleheight=0.9,labelspacing=0.5,borderaxespad=0)
+    else:
+        sources = [source for source in SOURCE_CMAPS
+                   if any(row["source"].strip().lower() == source for row in model["sections"])]
+        for index, source in enumerate(sources):
+            label, _ = SOURCE_CMAPS[source]
+            colorbar_ax = fig.add_axes([0.70, 0.63 - index * 0.29, 0.27, 0.04])
+            scalar = matplotlib.cm.ScalarMappable(norm=color_scale, cmap=area_colormap(source))
+            colorbar = fig.colorbar(scalar, cax=colorbar_ax, orientation="horizontal")
+            colorbar.set_ticks(np.linspace(color_scale.vmin, color_scale.vmax, 4))
+            colorbar.ax.xaxis.set_major_formatter(matplotlib.ticker.FormatStrFormatter("%.1f"))
+            colorbar.ax.tick_params(labelsize=8, length=2, pad=2)
+            colorbar.ax.set_title(f"{label} · Area [cm²]", loc="left", fontsize=9, pad=6)
     fig.suptitle(title,fontsize=10,y=0.97)
     fig.savefig(path.with_suffix(".png"),dpi=EXPORT_DPI,transparent=True)
     fig.savefig(path.with_suffix(".pdf"),transparent=True)
     plt.close(fig)
 
 
-def save_section_catalog(sections, area_norm, output_dir):
+def save_section_catalog(sections, color_scale, output_dir):
     entries = sorted(sections.items())
     fig,axes = plt.subplots(int(np.ceil(len(entries)/6)),6,figsize=(12,2.1*int(np.ceil(len(entries)/6))))
     for ax,((name,source),row) in zip(axes.flat,entries):
         sec = {k:float(row[k]) for k in ("h","b","tf","tw","dext","t","dint") if row.get(k)}
         sec["section_family"] = row["section_family"]
         for polygon in patch_polygons(sec):
-            ax.add_patch(Polygon(polygon*1000,facecolor=member_color(row,area_norm),edgecolor="none"))
+            ax.add_patch(Polygon(polygon*1000,facecolor=member_color(row,color_scale),edgecolor="none"))
         ax.autoscale()
         ax.margins(.2)
         ax.set_aspect("equal")
-        ax.set_title(f"{source}: {name}",fontsize=8)
+        ax.set_title(f"{source}: {name}" if source else name, fontsize=8)
         ax.tick_params(labelsize=6)
         ax.set_xlabel("mm",fontsize=7)
         ax.set_axis_off()
     for ax in list(axes.flat)[len(entries):]:
         ax.set_axis_off()
-    fig.suptitle("Sezioni nominali — blu: nuove; verde: riusate; intensità: area",fontsize=10)
+    heading = ("Sezioni nominali del modello · colori per designazione"
+               if isinstance(color_scale, dict)
+               else "Sezioni nominali · blu per aste nuove, arancione per aste riusate")
+    fig.suptitle(heading, fontsize=10)
     fig.tight_layout(rect=[0,0,1,.98])
     fig.savefig(output_dir/"catalogo_sezioni.png",dpi=EXPORT_DPI)
     fig.savefig(output_dir/"catalogo_sezioni.pdf")
     plt.close(fig)
 
 
-def save_details(folder, title, path, area_norm):
+def save_details(folder, title, path, color_scale):
     _,_,rows,_ = read_model(folder)
     representatives=[]
     for family in ("CHS","L","2L","4L"):
@@ -249,7 +264,7 @@ def save_details(folder, title, path, area_norm):
             for i in range(len(polygon)):
                 j=(i+1)%len(polygon)
                 faces.append(np.array([a[i],a[j],b[j],b[i]]))
-        color=member_color(row,area_norm)
+        color=member_color(row,color_scale)
         ax.add_collection3d(Poly3DCollection(faces,facecolors=[color]*len(faces),
                                             edgecolors=[color]*len(faces),linewidths=0,shade=True))
         vertices=np.vstack(faces)
@@ -292,21 +307,29 @@ ctx.fillStyle='#333';ctx.font='13px Arial';ctx.fillText('Scala sezioni 1:1 rispe
 c.onpointerdown=e=>{drag=[e.clientX,e.clientY];c.setPointerCapture(e.pointerId)};c.onpointermove=e=>{if(!drag)return;az+=(e.clientX-drag[0])*.008;el=Math.max(-1.56,Math.min(1.57,el+(e.clientY-drag[1])*.008));drag=[e.clientX,e.clientY];draw()};c.onpointerup=()=>drag=null;c.onwheel=e=>{e.preventDefault();zoom=Math.max(.2,Math.min(30,zoom*Math.exp(-e.deltaY*.001)));draw()};window.onresize=draw;draw();</script></html>'''
 
 
-def save_viewer(model,title,metrics,path,area_norm):
+def save_viewer(model,title,metrics,path,color_scale):
     points=model["nodes"]
     data={"faces":[np.round(f,7).tolist() for f in model["faces"]],
           "colors":[[round(255*v) for v in col[:3]] for col in model["face_colors"]],
           "lines":model["segments"].tolist(),
           "lineColors":[[round(255*v) for v in col[:3]] for col in model["line_colors"]],
           "center":((points.min(axis=0)+points.max(axis=0))/2).tolist(),"span":float(np.ptp(points,axis=0).max())}
-    sources = [source for source in SOURCE_CMAPS
-               if any(row["source"].strip().lower() == source for row in model["sections"])]
-    legend=area_legend_html(area_norm, sources)
+    if isinstance(color_scale, dict):
+        counts = Counter(row["section"] for row in model["sections"])
+        legend = "".join(
+            f'<span class="key"><span class="swatch" style="background:{matplotlib.colors.to_hex(color_scale[name])}"></span>'
+            f'{html.escape(name)} ({count})</span>'
+            for name, count in sorted(counts.items())
+        )
+    else:
+        sources = [source for source in SOURCE_CMAPS
+                   if any(row["source"].strip().lower() == source for row in model["sections"])]
+        legend=area_legend_html(color_scale, sources)
     content=VIEWER.replace("__TITLE__",html.escape(title)).replace("__METRICS__",html.escape(metrics)).replace("__LEGEND__",legend).replace("__DATA__",json.dumps(data,separators=(",",":")))
     path.write_text(content,encoding="utf-8")
 
 
-def main(source_dir=ROOT/"outputs"):
+def main(source_dir=ROOT/"outputs", *, color_by="section"):
     source_dir=Path(source_dir)
     if not source_dir.is_absolute():
         source_dir=ROOT/source_dir
@@ -326,36 +349,48 @@ def main(source_dir=ROOT/"outputs"):
             source=row["source"].strip().lower()
             section_catalog[(section_name(row),source)]=row
         selected.append((label,objective,best,folder,area_normalizer(sections.values())))
-    catalog_area_norm=area_normalizer(section_catalog.values())
+    names = sorted({name for name, _ in section_catalog})
+    section_colors = {name: plt.get_cmap("turbo")(i / max(1, len(names) - 1))
+                      for i, name in enumerate(names)}
+    catalog_color_scale = area_normalizer(section_catalog.values()) if color_by == "area" else section_colors
+    if color_by == "section":
+        section_catalog = {(name, ""): row for (name, _), row in section_catalog.items()}
     summary=[]
-    for label,objective,best,folder,area_norm in selected:
+    for label,objective,best,folder,color_scale in selected:
+        if color_by == "section":
+            color_scale = section_colors
         cid=int(best.meta["candidate_id"])
         stem=f"{label}_candidate_{cid}"
         title=f"Ottimo {label} — candidato {cid}"
-        model=build_model(folder,area_norm)
+        model=build_model(folder,color_scale)
         metrics=" · ".join(f"{k} = {best.objectives[k]:.6f}" for k in ("pi_mass","pi_cost","pi_ec"))
-        save_plot(model,title,output_dir/(stem+"_sezioni_3D"),area_norm,solid=True)
-        save_plot(model,title,output_dir/(stem+"_aste_3D"),area_norm)
-        save_plot(model,title,output_dir/(stem+"_pianta"),area_norm,plan=True)
-        save_details(folder,title,output_dir/(stem+"_dettagli_profili"),area_norm)
+        save_plot(model,title,output_dir/(stem+"_sezioni_3D"),color_scale,solid=True)
+        save_plot(model,title,output_dir/(stem+"_aste_3D"),color_scale)
+        save_plot(model,title,output_dir/(stem+"_pianta"),color_scale,plan=True)
+        save_details(folder,title,output_dir/(stem+"_dettagli_profili"),color_scale)
         save_obj(model,output_dir/(stem+"_sezioni_3D.obj"))
-        save_viewer(model,title,metrics,output_dir/(stem+"_interattivo.html"),area_norm)
+        save_viewer(model,title,metrics,output_dir/(stem+"_interattivo.html"),color_scale)
         with (output_dir/(stem+"_assegnazioni.csv")).open("w",encoding="utf-8-sig",newline="") as stream:
             writer=csv.DictWriter(stream,fieldnames=list(model["sections"][0]),delimiter=";")
             writer.writeheader();writer.writerows(model["sections"])
         summary.append({"optimum":label,"objective":objective,"candidate_id":cid,
                         **{k:best.objectives.get(k,best.meta.get(k)) for k in ("pi_mass","pi_cost","pi_ec","mass","cost","ec")},
                         "members":len(model["segments"]),"sections":len({r["section"] for r in model["sections"]}),
-                        "source":str(folder.relative_to(ROOT))})
+                        "source":str(folder.relative_to(ROOT) if folder.is_relative_to(ROOT) else folder)})
         print(stem,metrics,"members",len(model["segments"]),"faces",len(model["faces"]),flush=True)
-    save_section_catalog(section_catalog,catalog_area_norm,output_dir)
+    save_section_catalog(section_catalog,catalog_color_scale,output_dir)
     with (output_dir/"soluzioni_ottimali.csv").open("w",encoding="utf-8-sig",newline="") as stream:
         writer=csv.DictWriter(stream,fieldnames=list(summary[0]),delimiter=";")
         writer.writeheader();writer.writerows(summary)
     (output_dir/"soluzioni_ottimali.json").write_text(json.dumps(summary,indent=2),encoding="utf-8")
     links="".join(f'<li><a href="{label}_candidate_{int(best.meta["candidate_id"])}_interattivo.html">Ottimo {label} — candidato {int(best.meta["candidate_id"])}</a></li>' for label,_,best,_,_ in selected)
-    (output_dir/"index.html").write_text('<!doctype html><meta charset="utf-8"><title>Soluzioni ottimali</title><style>body{font:16px Arial;margin:40px}li{margin:20px}</style><h1>Soluzioni ottimali PM, PC e Ps</h1><p>Modelli 3D ruotabili con sezioni nominali in scala reale, disponibili anche offline.</p><ul>'+links+'</ul><p><a href="catalogo_sezioni.png">Catalogo sezioni e legenda per area/provenienza</a></p>',encoding="utf-8")
-    (output_dir/"LEGGIMI.txt").write_text("PM = massimo pi_mass; PC = massimo pi_cost; Ps = massimo pi_ec.\nSelezione verificata su tutte le soluzioni ammissibili salvate.\nGeometria indeformata dai nodes.txt delle analisi salvate; sezioni e dimensioni SI dai CSV della stessa analisi.\nAssi locali dalle geomTransf del modello OpenSees esportato.\nSezioni nominali estruse senza amplificazione; CHS cavi con 32 lati, L/2L/4L dalle patch del modello.\nNon sono rappresentati raccordi, saldature, bulloni, giunti o perdita locale di spessore per corrosione.\n2L/4L rappresentano la sezione composta definita dal modello, non dettagli di assemblaggio.\nColori per area e provenienza: ogni soluzione usa il proprio intervallo di area, comune alle aste nuove e riusate; blu per aste nuove e arancione per aste riusate. Il catalogo usa l'intervallo complessivo.\nI file HTML sono autonomi e funzionano offline: trascinare per ruotare, rotella per zoom.\nPNG e PDF: vista con profili, vista ad aste, pianta. Font Arial 9.\n",encoding="utf-8")
+    (output_dir/"index.html").write_text('<!doctype html><meta charset="utf-8"><title>Soluzioni ottimali</title><style>body{font:16px Arial;margin:40px}li{margin:20px}</style><h1>Soluzioni ottimali PM, PC e Ps</h1><p>Modelli 3D ruotabili con sezioni nominali in scala reale, disponibili anche offline.</p><ul>'+links+'</ul><p><a href="catalogo_sezioni.png">Catalogo e legenda delle sezioni</a></p>',encoding="utf-8")
+    color_description = (
+        "Colori per area e provenienza. Blu per aste nuove, arancione per aste riusate."
+        if color_by == "area"
+        else "Colori per designazione, coerenti fra tutte le viste."
+    )
+    (output_dir/"LEGGIMI.txt").write_text("PM = massimo pi_mass; PC = massimo pi_cost; Ps = massimo pi_ec.\nSelezione verificata su tutte le soluzioni ammissibili salvate.\nGeometria indeformata dai nodes.txt delle analisi salvate; sezioni e dimensioni SI dai CSV della stessa analisi.\nAssi locali dalle geomTransf del modello OpenSees esportato.\nSezioni nominali estruse senza amplificazione; CHS cavi con 32 lati, L/2L/4L dalle patch del modello.\nNon sono rappresentati raccordi, saldature, bulloni, giunti o perdita locale di spessore per corrosione.\n2L/4L rappresentano la sezione composta definita dal modello, non dettagli di assemblaggio.\n"+color_description+"\nI file HTML sono autonomi e funzionano offline: trascinare per ruotare, rotella per zoom.\nPNG e PDF: vista con profili, vista ad aste, pianta. Font Arial 9.\n",encoding="utf-8")
 
 
 def export_new_solution(source_dir):
@@ -372,13 +407,13 @@ def export_new_solution(source_dir):
     sources = {row["source"].strip().lower() for row in sections.values()}
     if sources != {"new"}:
         raise ValueError(f"Expected a new-only fixed-base model in {folder}, found sources {sources}")
-    area_norm = area_normalizer(sections.values())
-    model = build_model(folder, area_norm)
+    color_scale = area_normalizer(sections.values())
+    model = build_model(folder, color_scale)
     title = f"Soluzione nuova — {source_dir.name}"
     stem = output_dir / "soluzione_nuova_fixed_base"
-    save_plot(model, title, stem.with_name(stem.name + "_sezioni_3D"), area_norm, solid=True)
-    save_plot(model, title, stem.with_name(stem.name + "_aste_3D"), area_norm)
-    save_plot(model, title, stem.with_name(stem.name + "_pianta"), area_norm, plan=True)
+    save_plot(model, title, stem.with_name(stem.name + "_sezioni_3D"), color_scale, solid=True)
+    save_plot(model, title, stem.with_name(stem.name + "_aste_3D"), color_scale)
+    save_plot(model, title, stem.with_name(stem.name + "_pianta"), color_scale, plan=True)
     print(f"{source_dir.name}: exported new-only area maps for {len(model['segments'])} members", flush=True)
 
 
@@ -388,6 +423,8 @@ if __name__ == "__main__":
     parser=argparse.ArgumentParser(description="Esporta i modelli delle soluzioni ottimali salvate.")
     parser.add_argument("output_dirs",nargs="*",default=["outputs"],
                         help="Cartelle sorgente dei risultati (default: outputs).")
+    parser.add_argument("--color-by", choices=("section", "area"), default="section",
+                        help="Colori per designazione o per area e provenienza.")
     parser.add_argument("--new-only", action="store_true",
                         help="Esporta le mappe delle sole soluzioni fixed-base con aste nuove.")
     args=parser.parse_args()
@@ -395,4 +432,4 @@ if __name__ == "__main__":
         if args.new_only:
             export_new_solution(output_dir)
         else:
-            main(output_dir)
+            main(output_dir, color_by=args.color_by)

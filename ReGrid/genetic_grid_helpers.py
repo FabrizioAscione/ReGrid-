@@ -82,7 +82,12 @@ def build_quarter_mirror_move_spec(
     boundary_ids = set(int(v) for v in G.get("node_sets", {}).get("boundary", []))
 
     grouped: Dict[Tuple[float, float], List[Dict[str, Any]]] = {}
+    diagonal_centers = set(G.get("node_sets", {}).get("diagonal_centers", []))
+    diagonal_centers.update(G.get("node_sets", {}).get("mesh_derived_nodes", []))
+    diagonal_centers.update(G.get("node_sets", {}).get("triangulation_nodes", []))
     for nid, (x, y, z) in nodes.items():
+        if int(nid) in diagonal_centers:
+            continue  # Derived intersection nodes are rebuilt after the corner moves.
         grouped.setdefault(_group_key(x, y), []).append(
             {
                 "nid": int(nid),
@@ -192,7 +197,6 @@ def build_reuse_member_mask_spec(
         "groups": groups,
         "n_var": len(groups),
     }
-
 
 
 def build_quarter_mirror_diagonal_spec(
@@ -390,6 +394,78 @@ def describe_diagonal_spec(diagonal_spec: Mapping[str, Any]) -> str:
         f"groups={len(groups)} | candidate_diagonals={len(members)} | "
         f"n_var={int(diagonal_spec.get('n_var', len(groups)))}"
     )
+
+
+def build_diagonal_mask_spec(G, M, *, mode="symmetric"):
+    """Offer only diagonals already present in the chosen base mesh to the GA."""
+    if int(M.get("meta", {}).get("grid", 0)) != 2:
+        raise ValueError("Diagonal GA control requires grid=2.")
+    if mode not in ("symmetric", "member"):
+        raise ValueError("Diagonal GA control mode must be 'symmetric' or 'member'.")
+    if "diagonal_candidates" in M:
+        spec = build_reuse_member_mask_spec(G, {"members": M["diagonal_candidates"]}, mode=mode)
+        for group in spec["groups"]:
+            group["label"] = group["label"].replace("reuse_", "diagonal_", 1)
+        spec["mesh"] = copy.deepcopy(M)
+        spec["reuse_mesh"] = {"members": list(M["members"])}
+        return spec
+    existing = {_member_key(a, b) for a, b in M.get("members", [])}
+    protected = {_member_key(a, b) for a, b in M.get("boundary_edges", [])}
+    diagonals = {
+        _member_key(a, b)
+        for a, b in M.get("member_groups", {}).get("diagonal", [])
+    }
+    cell_edges = set()
+    for _, a, b, c, d in M.get("faces", []):
+        cell_edges.update(_member_key(i, j) for i, j in ((a, b), (b, c), (c, d), (d, a)))
+        diagonals.update((_member_key(a, c), _member_key(b, d)))
+    for name, members in M.get("member_groups", {}).items():
+        if name != "diagonal":
+            protected.update(_member_key(a, b) for a, b in members)
+    diagonals.intersection_update(existing)
+    diagonals.difference_update(protected | cell_edges)
+    if not diagonals:
+        raise ValueError("No existing diagonals in the selected mesh. Disable genetic_diagonal_mask_enabled or select a mesh with diagonals.")
+    spec = build_reuse_member_mask_spec(G, {"members": sorted(diagonals)}, mode=mode)
+    for group in spec["groups"]:
+        group["label"] = group["label"].replace("reuse_", "diagonal_", 1)
+    spec["mesh"] = apply_diagonal_mask(M, spec["groups"], [1] * spec["n_var"])
+    return spec
+
+
+def apply_diagonal_mask(M, groups, flags, *, G=None):
+    """Keep faces for area loads; alter only the declared diagonal members."""
+    if len(groups) != len(flags):
+        raise ValueError("Diagonal flags do not match the diagonal groups.")
+    if "diagonal_candidates" in M:
+        if G is None:
+            raise ValueError("Triangular diagonal selection requires geometry G.")
+        from triangulated_grid import rebuild_triangulated_mesh
+        selected = [pair for group, flag in zip(groups, flags) if flag for pair in group["members"]]
+        out = rebuild_triangulated_mesh(G, M, selected)
+        out["meta"]["diagonal_mask_active"] = True
+        return out
+    out = copy.deepcopy(M)
+    candidates = {_member_key(a, b) for group in groups for a, b in group["members"]}
+    if not candidates.issubset({_member_key(a, b) for a, b in M["members"]}):
+        raise ValueError("Diagonal control cannot add members absent from the base mesh.")
+    if candidates & {_member_key(a, b) for a, b in M.get("boundary_edges", [])}:
+        raise ValueError("Boundary members cannot be switched off.")
+    active = {
+        _member_key(a, b)
+        for group, flag in zip(groups, flags) if flag
+        for a, b in group["members"]
+    }
+    out["members"] = sorted(
+        ({_member_key(a, b) for a, b in M["members"]} - candidates) | active
+    )
+    out.setdefault("member_groups", {})["diagonal"] = sorted(active)
+    out.setdefault("meta", {}).update(
+        n_members=len(out["members"]), n_diagonal_candidates=len(candidates),
+        n_active_diagonals=len(active), diagonal_mask_active=True,
+    )
+    return out
+
 
 def move_map_from_vector(move_spec: Mapping[str, Any], vector: Sequence[float]) -> Dict[int, Tuple[float, float]]:
     groups = list(move_spec.get("movable_groups", []))

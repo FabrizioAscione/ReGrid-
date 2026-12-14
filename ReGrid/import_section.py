@@ -37,6 +37,7 @@ FIELD_ALIASES = {
     "section_family": ["section_family", "family", "shape", "tipo", "type", "sectiontype"],
     "fabrication": ["fabrication", "manufacturing", "process"],
     "section_class": ["section_class", "class", "classe", "ec3class", "class_ec3"],
+    "grade": ["grade", "steelgrade", "grade_mpa"],
     "doubly_symmetric": ["doubly_symmetric", "doppiasimmetria", "double_symmetric"],
 
     "w_kN_per_m": ["w_kN_per_m", "wknperm", "selfweight", "peso", "g"],
@@ -140,6 +141,8 @@ def _header_looks_like_header(row: List[str]) -> bool:
 
 
 def _canonical_key(header: str) -> Optional[str]:
+    if str(header).strip() in FIELD_ALIASES:
+        return str(header).strip()
     h = _norm(header)
     for key, aliases in FIELD_ALIASES.items():
         norm_aliases = {_norm(a) for a in aliases}
@@ -290,11 +293,15 @@ def _extract_one_section(row: Any, sec_name: str, units_in: str, units_out: str,
         elif key in AREA_KEYS:
             parsed[key] = value * fA
         elif key in INERTIA_KEYS:
-            parsed[key] = value * fI
+            parsed[key] = value * (fL ** 6 if key == "Iw" else fI)
         elif key in MODULUS_KEYS:
             parsed[key] = value * fW
 
     # legacy radius of gyration column
+    if parsed.get("grade") is not None:
+        # Grade is stored in MPa; the mechanical model uses kN / length_unit^2.
+        parsed["fyk"] = parsed["grade"] * 1000.0 * _factor(units_out, "m") ** 2
+
     if parsed.get("i_legacy") is not None:
         parsed["iy"] = parsed.get("i_legacy")
         parsed["iz"] = parsed.get("i_legacy")

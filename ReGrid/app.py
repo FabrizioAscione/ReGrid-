@@ -445,6 +445,7 @@ def apply_gui_settings(base_cfg: dict[str, Any], ui: dict[str, Any], run_dir: Pa
     nested_set(cfg, ("reuse", "matching_enabled"), bool(is_reuse_design))
     nested_set(cfg, ("genetic", "enabled"), bool(is_optim))
     nested_set(cfg, ("nonlinear", "enabled"), bool(ui["nonlinear_enabled"]))
+    nested_set(cfg, ("ec3", "torsional_buckling"), bool(ui["torsional_buckling"]))
 
     # Mechanical design/check settings
     nested_set(cfg, ("mechanical_optimization", "mode"), ui["mech_mode"])
@@ -481,6 +482,9 @@ def apply_gui_settings(base_cfg: dict[str, Any], ui: dict[str, Any], run_dir: Pa
     nested_set(cfg, ("genetic", "diagonal_topology", "enabled"), bool(is_optim and ui["diagonal_topology_enabled"]))
     nested_set(cfg, ("genetic", "diagonal_topology", "threshold"), float(ui["diagonal_topology_threshold"]))
     nested_set(cfg, ("genetic", "diagonal_topology", "pattern"), str(ui["diagonal_topology_pattern"]))
+    nested_set(cfg, ("genetic", "diagonal_mask", "enabled"), bool(is_optim and ui["diagonal_mask_enabled"]))
+    nested_set(cfg, ("genetic", "diagonal_mask", "symmetric"), bool(ui["diagonal_mask_symmetric"]))
+    nested_set(cfg, ("genetic", "fixed_reference_source"), ui["fixed_reference_source"])
     nested_set(cfg, ("genetic", "select_pareto_for_nonlinear"), bool(ui["pareto_selector"]))
 
     # GA structural constraints
@@ -526,7 +530,6 @@ def apply_gui_settings(base_cfg: dict[str, Any], ui: dict[str, Any], run_dir: Pa
 # ReGrid execution
 # =============================================================================
 def execute_regrid(run_cfg: dict[str, Any], run_dir: Path) -> tuple[int, str]:
-    original_config_bytes = CONFIG_PATH.read_bytes()
     run_config_path = run_dir / "config_used.yaml"
     log_path = run_dir / "run.log"
     yaml_text = yaml.safe_dump(run_cfg, sort_keys=False, allow_unicode=True)
@@ -534,30 +537,21 @@ def execute_regrid(run_cfg: dict[str, Any], run_dir: Path) -> tuple[int, str]:
 
     live_box = st.empty()
     lines: list[str] = []
-    return_code = -1
-
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     env["MPLBACKEND"] = "Agg"
 
-    try:
-        # main.py currently reads config.yaml from its own directory. Use the
-        # run configuration only while the subprocess is active, then restore
-        # the user's original file byte-for-byte.
-        CONFIG_PATH.write_text(yaml_text, encoding="utf-8")
-
-        process = subprocess.Popen(
-            [sys.executable, str(MAIN_PATH)],
-            cwd=str(PROJECT_DIR),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            env=env,
-        )
-
+    with subprocess.Popen(
+        [sys.executable, str(MAIN_PATH), "--config", str(run_config_path)],
+        cwd=str(PROJECT_DIR),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        env=env,
+    ) as process:
         assert process.stdout is not None
         with log_path.open("w", encoding="utf-8") as log_file:
             for line in process.stdout:
@@ -567,10 +561,7 @@ def execute_regrid(run_cfg: dict[str, Any], run_dir: Path) -> tuple[int, str]:
                 if len(lines) > 250:
                     lines = lines[-250:]
                 live_box.code("\n".join(lines), language="text")
-
         return_code = process.wait()
-    finally:
-        CONFIG_PATH.write_bytes(original_config_bytes)
 
     return return_code, "\n".join(lines)
 
@@ -837,7 +828,9 @@ def render_design_page(base_cfg: dict[str, Any]) -> None:
     obj_1 = str(nested_get(base_cfg, "genetic", "obj_1", default="pi_mass"))
     obj_2 = str(nested_get(base_cfg, "genetic", "obj_2", default="pi_ec"))
     obj_3 = str(nested_get(base_cfg, "genetic", "obj_3", default="pi_cost"))
-    population = int(nested_get(base_cfg, "genetic", "population", default=1500))
+    configured_population = nested_get(base_cfg, "genetic", "population", default=1500)
+    automatic_population = configured_population is None
+    population = int(configured_population or 1500)
     generations = int(nested_get(base_cfg, "genetic", "generations", default=10))
     n_workers = int(nested_get(base_cfg, "genetic", "n_workers", default=1))
     move_range_x = list(nested_get(base_cfg, "genetic", "move_range_x", default=[-0.5, 0.5]))
@@ -845,6 +838,9 @@ def render_design_page(base_cfg: dict[str, Any]) -> None:
     diagonal_topology_enabled = bool(nested_get(base_cfg, "genetic", "diagonal_topology", "enabled", default=False))
     diagonal_topology_threshold = float(nested_get(base_cfg, "genetic", "diagonal_topology", "threshold", default=0.5))
     diagonal_topology_pattern = str(nested_get(base_cfg, "genetic", "diagonal_topology", "pattern", default="alternating"))
+    diagonal_mask_enabled = False
+    diagonal_mask_symmetric = bool(nested_get(base_cfg, "genetic", "diagonal_mask", "symmetric", default=True))
+    fixed_reference_source = nested_get(base_cfg, "genetic", "fixed_reference_source")
     pareto_selector = False
     ga_dcr_limit = float(nested_get(base_cfg, "genetic", "dcr_limit", default=1.0))
     ga_disp_limit = float(nested_get(base_cfg, "genetic", "displacement_limit", default=0.15))
@@ -869,7 +865,10 @@ def render_design_page(base_cfg: dict[str, Any]) -> None:
                 st.warning("The selected multi-objective functions are not unique.")
 
         g1, g2, g3 = st.columns(3)
-        population = g1.number_input("Population", min_value=2, value=population, step=10)
+        automatic_population = g1.checkbox("Automatic population", value=automatic_population)
+        population = g1.number_input(
+            "Population", min_value=2, value=population, step=10, disabled=automatic_population,
+        )
         generations = g2.number_input("Generations", min_value=1, value=generations, step=1)
         n_workers = g3.number_input("Parallel workers", min_value=1, value=n_workers, step=1)
 
@@ -895,8 +894,17 @@ def render_design_page(base_cfg: dict[str, Any]) -> None:
                     "over the complete grid before structural analysis and section optimisation."
                 ),
             )
-            if not quadrangular_grid:
-                st.caption("Diagonal topology optimisation is currently available for quadrilateral face meshes only (barrel vault, parabolic dome and hypar).")
+            diagonal_topology_enabled = quadrangular_grid and diagonal_topology_enabled
+            if GRID_TYPES[grid_name] == 2 and GEOMETRIES[geom_name] != 4:
+                diagonal_mask_enabled = st.toggle(
+                    "Optimise the presence of triangular-mesh diagonals",
+                    value=bool(nested_get(base_cfg, "genetic", "diagonal_mask", "enabled", default=True)),
+                    help="The initial triangular mesh uses clipped diagonals. The GA can switch them off while retaining the load faces.",
+                )
+                if diagonal_mask_enabled:
+                    diagonal_mask_symmetric = st.checkbox(
+                        "Mirror diagonal choices across the four quarters", value=diagonal_mask_symmetric,
+                    )
             if diagonal_topology_enabled:
                 pattern_options = ["alternating", "slash", "backslash"]
                 diagonal_topology_pattern = st.selectbox(
@@ -923,6 +931,12 @@ def render_design_page(base_cfg: dict[str, Any]) -> None:
                 )
 
         with st.expander("GA structural constraints", expanded=False):
+            if nested_get(base_cfg, "genetic", "reference_mode", default="fixed_base") == "fixed_base":
+                fixed_reference_source = st.text_input(
+                    "Archived fixed-base directory (optional)",
+                    value=str(fixed_reference_source or ""),
+                    help="Leave blank to compute the fixed-base reference for this run.",
+                ).strip() or None
             gc1, gc2, gc3, gc4 = st.columns(4)
             ga_dcr_limit = gc1.number_input("GA DCR limit", min_value=0.01, value=ga_dcr_limit, step=0.05)
             ga_disp_limit = gc2.number_input("GA |Uz| limit [m]", min_value=0.0, value=ga_disp_limit, step=0.01)
@@ -933,6 +947,11 @@ def render_design_page(base_cfg: dict[str, Any]) -> None:
     # ------------------------------------------------------------------
     # Nonlinear analysis
     # ------------------------------------------------------------------
+    torsional_buckling = st.checkbox(
+        "Check torsional and flexural-torsional buckling in compression",
+        value=bool(nested_get(base_cfg, "ec3", "torsional_buckling", default=True)),
+        help="Applies to L, 2L and 4L sections during sizing and on the assigned members.",
+    )
     section_number = 2
     if workflow == "Optimisation":
         section_number = 5 if reuse_relevant else 4
@@ -1021,12 +1040,15 @@ def render_design_page(base_cfg: dict[str, Any]) -> None:
         "obj_1": obj_1,
         "obj_2": obj_2,
         "obj_3": obj_3,
-        "population": int(population),
+        "population": None if automatic_population else int(population),
         "generations": int(generations),
         "n_workers": int(n_workers),
         "move_range_x": [float(x) for x in move_range_x],
         "move_range_y": [float(x) for x in move_range_y],
         "diagonal_topology_enabled": bool(diagonal_topology_enabled),
+        "diagonal_mask_enabled": bool(diagonal_mask_enabled),
+        "diagonal_mask_symmetric": bool(diagonal_mask_symmetric),
+        "fixed_reference_source": fixed_reference_source,
         "diagonal_topology_threshold": float(diagonal_topology_threshold),
         "diagonal_topology_pattern": str(diagonal_topology_pattern),
         "pareto_selector": bool(pareto_selector),
@@ -1035,6 +1057,7 @@ def render_design_page(base_cfg: dict[str, Any]) -> None:
         "ga_buckling_min": float(ga_buckling_min),
         "ga_mr_enabled": bool(ga_mr_enabled),
         "ga_mr_min": float(ga_mr_min),
+        "torsional_buckling": torsional_buckling,
         "nonlinear_enabled": bool(nonlinear_enabled),
         "fiber_element": fiber_element,
         "analysis_control": analysis_control,
@@ -1045,7 +1068,7 @@ def render_design_page(base_cfg: dict[str, Any]) -> None:
     run_col, info_col = st.columns([1, 3])
     run_clicked = run_col.button("▶ Run ReGrid", type="primary", use_container_width=True)
     info_col.caption(
-        "A new output folder is created for every run. The original config.yaml is restored automatically after execution."
+        "Each run saves its own configuration and results in a new output folder."
     )
 
     if run_clicked:

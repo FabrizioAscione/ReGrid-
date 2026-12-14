@@ -13,7 +13,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Continue saved GA Pareto runs without opening the GUI.")
     parser.add_argument("output_dirs", nargs="+", help="Saved run output folders to continue.")
     parser.add_argument("--generations", type=int, default=10, help="Extra generations to run for each folder.")
-    parser.add_argument("--main-path", "--unitled-path", dest="unitled_path", default="main.py", help="Path to main.py.")
+    parser.add_argument("--unitled-path", default="unitled.py", help="Path to unitled.py.")
     parser.add_argument("--dry-run", action="store_true", help="Print what would be continued without launching.")
     return parser.parse_args()
 

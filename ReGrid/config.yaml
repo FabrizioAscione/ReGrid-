@@ -58,7 +58,7 @@ section_and_material:
   # Hardening: [model, E, fyk, H_iso, H_kin]
   materials:
     m_1: ["elastic",   355000, 210000000, 80000000]
-    m_2: ["steel01",   355000, 210000000, 80000000, 0.0]
+    m_2: ["steel01",   355000, 210000000, 80000000, 0.01]
     m_3: ["steel02",   355000, 210000000, 80000000, 0.0]
     m_4: ["PPmat",     355000, 210000000, 80000000, 0.00169]
     m_5: ["Hardening", 210000000, 355000, 0, 1000]
@@ -201,6 +201,11 @@ genetic:
     # alternating | slash | backslash
     pattern: "alternating"
 
+  # For grid=2 (barrel, dome, hypar); independent of quadrangular topology.
+  diagonal_mask:
+    enabled: false
+    symmetric: true
+
   # mono | multi
   objective_mode: "multi"
 
@@ -214,6 +219,8 @@ genetic:
 
   # candidate_new | fixed_base
   reference_mode: "fixed_base"
+  # Optional saved reference directory. null computes a new fixed base.
+  fixed_reference_source: null
 
   # In multi-objective mode, open the Pareto selector before nonlinear analysis.
   # The current code disables this automatically in batch mode.
@@ -222,6 +229,7 @@ genetic:
   # auto | pymoo | builtin
   engine: "pymoo"
 
+  # Use null to size the population from the number of active variables.
   population: 1500
   generations: 10
   seed: 42
@@ -326,6 +334,8 @@ genetic:
 # EUROCODE 3 CHECK PARAMETERS
 # -----------------------------------------------------------------------------
 ec3:
+  # Axial torsional/flexural-torsional buckling of L, 2L and 4L sections.
+  torsional_buckling: true
   gamma_M0: 1.05
   gamma_M1: 1.05
   gamma_M2: 1.25

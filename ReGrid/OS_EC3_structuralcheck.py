@@ -456,6 +456,33 @@ def _buckling_reduction(alpha: float, lam_bar: float) -> Tuple[float, float]:
     return phi, chi
 
 
+def angle_buckling_for_member(sec, *, material, length, gamma_M1):
+    from ec3_torsional_buckling import OPEN_ANGLE_FAMILIES, angle_compression_buckling
+    from section_material import material_for_section
+
+    raw_family = _section_family_raw(sec)
+    family = {"ANGLE": "L", "DOUBLEL": "2L"}.get(raw_family, raw_family)
+    if family not in OPEN_ANGLE_FAMILIES:
+        return None
+
+    resolved = material_for_section(material, sec)
+    E = float(resolved["E"])
+    G = float(_first_not_none(resolved.get("G"), E / (2.0 * (1.0 + 0.30))))
+    fy = float(_first_not_none(resolved.get("fyk"), resolved.get("fy")))
+    angle = dict(
+        section_family=family, section_class=_section_class(sec),
+        A=_A(sec), Iy=_Iy(sec), Iz=_Iz(sec), It=_It(sec), h=_h(sec),
+        b=_b(sec), tf=_tf(sec), tw=_tw(sec),
+    )
+    # With no catalogued warping stiffness, ignore its contribution.
+    Iw = _Iw(sec)
+    warping = 0.0 if Iw is None else Iw
+    buckling = angle_compression_buckling(
+        angle, E=E, G=G, fy=fy, gamma_m1=gamma_M1, length=length, Iw=warping,
+    )
+    return dict(buckling, Iw_T_used=warping)
+
+
 def _compute_one_check(
     sec: Mapping[str, Any],
     actions: Mapping[str, float],
@@ -467,10 +494,13 @@ def _compute_one_check(
     kc: float,
     beta: float,
     alpha_LT_user: Optional[float],
+    torsional_buckling: bool = False,
 ) -> Dict[str, Any]:
     """
     Deliberately simple implementation that follows the user logic.
     """
+    from section_material import material_for_section
+    material = material_for_section(material, sec)
     fyk = float(_first_not_none(material.get("fyk"), material.get("fy")))
     E = float(material.get("E"))
     G = float(_first_not_none(material.get("G"), E / (2.0 * (1.0 + 0.30))))
@@ -485,6 +515,13 @@ def _compute_one_check(
     Wpl_z = _Wpl(sec, "z")
     Wel_y = _Wel(sec, "y")
     Wel_z = _Wel(sec, "z")
+    # Class-3 convention requested for reuse: legacy sections may have no Wpl.
+    # Resolve each missing axis from Wel without changing the section class.
+    if cls == 3:
+        if Wpl_y is None:
+            Wpl_y = Wel_y
+        if Wpl_z is None:
+            Wpl_z = Wel_z
     b = _b(sec)
     h = _h(sec)
     tw = _tw(sec)
@@ -600,6 +637,15 @@ def _compute_one_check(
     # stability in compression
     # kept with L_0 so beta still counts in the verification workflow
     L0 = out["L_0"]
+    if torsional_buckling and N_c > 0.0:
+        try:
+            buckling = angle_buckling_for_member(sec, material=material, length=L0, gamma_M1=gamma_M1)
+            if buckling is not None:
+                out.update(buckling)
+                checks["DCR_c_b_T"] = N_c / buckling["Nb_T_RD"]
+        except (TypeError, ValueError, ZeroDivisionError) as exc:
+            warnings.append(f"Torsional/flexural-torsional buckling unavailable: {exc}")
+            checks["DCR_c_b_T"] = math.inf
     Ncr_y = ((math.pi ** 2) * E * Iy) / (L0 ** 2) if (Iy is not None and L0 > 0.0) else None
     Ncr_z = ((math.pi ** 2) * E * Iz) / (L0 ** 2) if (Iz is not None and L0 > 0.0) else None
     out["Ncr_y"] = Ncr_y
@@ -1052,6 +1098,8 @@ def save_ec3_check_report(results: Dict[Any, Dict[str, Any]], dcr_max: float, fi
             "phi_y", "phi_z",
             "chi_y", "chi_z",
             "Nb_RD_y", "Nb_RD_z",
+            "Ncr_T", "Ncr_TF", "Ncr_T_or_TF", "Iw_T_used",
+            "buckling_curve_T", "alpha_T", "lambda_bar_T", "chi_T", "Nb_T_RD",
         ]),
         ("SHEAR / BENDING", [
             "V_RD", "rho", "fyk_mod",
@@ -1119,6 +1167,7 @@ def run_ec3_check(
     plot_show: bool = True,
     plot_save_path: Optional[str] = None,
     plot_n_colors: int = 10,
+    torsional_buckling: bool = False,
 ):
     """
     Very simple EC3-like precheck, intentionally aligned with the user pseudo-code.
@@ -1167,6 +1216,7 @@ def run_ec3_check(
             kc=float(kc),
             beta=float(beta),
             alpha_LT_user=_as_float(alpha_LT),
+            torsional_buckling=torsional_buckling,
         )
         results[key] = item
         if isinstance(item.get("dcr"), (int, float)) and not math.isnan(item["dcr"]):

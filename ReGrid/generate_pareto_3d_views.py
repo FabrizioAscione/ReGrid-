@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 from matplotlib.text import Text
 from matplotlib.ticker import FixedLocator, FuncFormatter
 
-from pareto_plot_style import PARETO_AXIS_TICKS, save_pareto_figure
+from pareto_plot_style import PARETO_AXIS_TICKS, fit_pareto_3d_axes, save_pareto_figure
 from reuse_genetic_opt import objective_coordinate_matrix
 from saved_pareto_loader import load_saved_pareto_front
 
@@ -37,14 +37,11 @@ def build_combined_pareto(feasible_coords, pareto_coords, names):
         if pair is None:
             ax.view_init(elev=20, azim=-120)
             ax.set_proj_type("persp")
-            ax.set_box_aspect((4, 4, 3), zoom=1.15)
+            ax.set_box_aspect((4, 4, 3), zoom=0.85)
             ax.computed_zorder = False
+            fit_pareto_3d_axes(ax)
             for axis, setter, name in zip((ax.xaxis,ax.yaxis,ax.zaxis),
                                           (ax.set_xlim, ax.set_ylim, ax.set_zlim), names):
-                ticks = PARETO_AXIS_TICKS.get(name)
-                if ticks is not None:
-                    setter(ticks[0], ticks[-1])
-                    axis.set_major_locator(FixedLocator(ticks))
                 axis.line.set_linewidth(0.5)
                 axis.set_pane_color((1,1,1,0))
                 axis.set_major_formatter(FuncFormatter(lambda value, position: f"{value:g}"))

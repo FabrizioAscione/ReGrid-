@@ -10,11 +10,11 @@ import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.colors import is_color_like
 from matplotlib.text import Text
-from matplotlib.ticker import FixedLocator
+from matplotlib.ticker import FixedLocator, MaxNLocator
 import numpy as np
 
 from generate_pareto_3d_views import build_combined_pareto
-from pareto_plot_style import PARETO_AXIS_TICKS
+from pareto_plot_style import PARETO_AXIS_TICKS, pareto_3d_bounds
 from reuse_genetic_opt import objective_coordinate_matrix
 from saved_pareto_loader import load_saved_pareto_front
 
@@ -22,7 +22,7 @@ from saved_pareto_loader import load_saved_pareto_front
 ROOT = Path(__file__).resolve().parent
 
 
-def default_settings(names):
+def default_settings(names, coords=None):
     panels=[]
     for indices in ((0,1,2),(0,2),(0,1),(1,2)):
         panels.append({"axes":[{"min":PARETO_AXIS_TICKS.get(names[i],(0,1))[0],
@@ -30,6 +30,11 @@ def default_settings(names):
                                 "step":PARETO_AXIS_TICKS.get(names[i],(0,1))[1]-PARETO_AXIS_TICKS.get(names[i],(0,1))[0],
                                 "label":""} for i in indices],
                        "visible":True,"elev":20,"azim":-120,"texts":[]})
+    if coords is not None:
+        for values,bounds in zip(panels[0]["axes"],pareto_3d_bounds(coords)):
+            ticks=MaxNLocator(nbins=3,min_n_ticks=2).tick_values(*bounds)
+            values.update(min=float(ticks[0]),max=float(ticks[-1]),step=float(ticks[1]-ticks[0]))
+    panels[0]["zoom"]=0.85
     return {"width":12,"height":9,"dpi":600,"font":9,"axis_width":.5,
             "pareto_size":7,"feasible_size":5,"pareto_color":"#C00000",
             "feasible_color":"#d9d9d9","edge_color":"black","transparent":True,
@@ -141,7 +146,7 @@ class ParetoEditor:
         pareto,evaluations,self.names=load_saved_pareto_front(output_dir=str(output))
         self.feasible=objective_coordinate_matrix([e for e in evaluations if e.feasible],self.names)
         self.pareto=objective_coordinate_matrix(pareto,self.names)
-        self.settings=default_settings(self.names)
+        self.settings=default_settings(self.names,np.vstack((self.feasible,self.pareto)))
         self.fig=self.canvas=self.toolbar=None
         self.drag=None
         self.panel_index=0

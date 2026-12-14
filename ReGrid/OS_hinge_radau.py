@@ -2,6 +2,7 @@
 import math
 import openseespy.opensees as ops
 from fiber_section_shapes import build_fiber_patch_specs, plot_unique_fiber_sections, require_supported_fiber_family
+from section_material import material_for_section
 
 
 # =========================
@@ -206,7 +207,7 @@ def fb_H_ele(
     matTag = int(first_mat_tag)
     py_lines = []
 
-    def _mk_uniaxial_material():
+    def _mk_uniaxial_material(material, matTag):
         if mtype == "elastic":
             E = float(material["E"])
             ops.uniaxialMaterial("Elastic", matTag, E)
@@ -231,7 +232,7 @@ def fb_H_ele(
             ops.uniaxialMaterial("Hardening", matTag, E0, Fy, H_iso, H_kin)
             return [f"ops.uniaxialMaterial('Hardening', {matTag}, {E0}, {Fy}, {H_iso}, {H_kin})"]
 
-        if mtype == "ppmat":
+        if mtype in ("ppmat", "elasticpp"):
             E = float(material["E"])
             epsyP = float(material["epsyP"])
             epsyN = float(material.get("epsyN", epsyP))
@@ -241,7 +242,11 @@ def fb_H_ele(
 
         raise ValueError(f"Unsupported fiber material type='{mtype}'.")
 
-    py_lines.extend(_mk_uniaxial_material())
+    base_material = dict(material)
+    material_tags = {float(material.get("fyk", 0.0)): matTag}
+    py_lines.extend(_mk_uniaxial_material(material, matTag))
+    member_material_tags = {}
+    member_yield_strains = {}
 
     eid = int(first_ele_tag)
     sid = int(first_sec_tag)
@@ -320,6 +325,15 @@ def fb_H_ele(
         sec_mem = section_by_member.get(key) if section_by_member is not None else section
         if sec_mem is None:
             raise ValueError(f"Missing section for member {key}.")
+        material = material_for_section(base_material, sec_mem)
+        strength = float(material.get("fyk", 0.0))
+        if strength not in material_tags:
+            material_tags[strength] = int(first_mat_tag) + len(material_tags)
+            py_lines.extend(_mk_uniaxial_material(material, material_tags[strength]))
+        matTag = material_tags[strength]
+        member_material_tags[key] = matTag
+        if strength > 0:
+            member_yield_strains[key] = strength / float(material["E"])
         require_supported_fiber_family(sec_mem, key, context="fb_H_ele")
 
         E  = float(material["E"])
@@ -413,7 +427,7 @@ def fb_H_ele(
 
     if print_summary:
         print(
-            f"# SUMMARY | new nodes: {len(new_node_tags)} | mats: 1 | "
+            f"# SUMMARY | new nodes: {len(new_node_tags)} | mats: {len(material_tags)} | "
             f"hingeI: {len(sec_tags_hI)} | hingeJ: {len(sec_tags_hJ)} | core: {len(sec_tags_core)} | "
             f"beamInt: {len(integ_tags)} | elements: {len(ele_tags)} | transf: {len(tr_tags)}"
         )
@@ -441,6 +455,10 @@ def fb_H_ele(
         "new_node_tags": new_node_tags,
         "member_nodechains": member_nodechains,
         "member_subele_tags": member_subele_tags,   # NEW
+        "member_material_tags": member_material_tags,
+        "yield_strain_by_element": {eid: member_yield_strains[key]
+                                    for key, ids in member_subele_tags.items()
+                                    if key in member_yield_strains for eid in ids},
         "local_instability": local_instability,     # NEW
         "meta": {
             "elem_type": "forceBeamColumn",

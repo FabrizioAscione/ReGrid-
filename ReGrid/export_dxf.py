@@ -7,6 +7,7 @@ def export_dxf(
     export_faces=True,
     export_boundary=True,
     print_summary=True,          
+    export_load_faces=False,
 ):
     """
     Export geometry/mesh to a simple ASCII DXF (R12).
@@ -14,6 +15,7 @@ def export_dxf(
     - members -> LINE entities (layer: MEMBERS)
     - faces -> 3DFACE entities (layer: FACES)  [if provided]
     - boundary_edges -> LINE entities (layer: BOUNDARY)
+    Auxiliary pressure triangles are omitted unless export_load_faces=True.
     """
 
     nodes = G["nodes"]
@@ -24,6 +26,8 @@ def export_dxf(
     if M is not None:
         members = M.get("members", []) or []
         faces = M.get("faces", []) or []
+        if M.get("meta", {}).get("load_faces_are_auxiliary") and not export_load_faces:
+            faces = []
         boundary_edges = M.get("boundary_edges", []) or []
 
     def _dxf_header():
